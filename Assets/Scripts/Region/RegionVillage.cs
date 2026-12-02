@@ -22,11 +22,15 @@ namespace ValeWardens.Region
         public RegionVillage(int seed, IRegionGuardianPolicy policy = null)
             : this(seed, policy, RelationshipUse.Both) { }
 
-        internal RegionVillage(int seed, IRegionGuardianPolicy policy, RelationshipUse use)
+        public RegionVillage(int seed, PreferenceMode mode, PreferenceWeights weights)
+            : this(seed, null, RelationshipUse.Both, new GuardianPreference(mode, weights)) { }
+
+        internal RegionVillage(int seed, IRegionGuardianPolicy policy, RelationshipUse use, GuardianPreference preference = null)
         {
             Seed = seed;
             this.policy = policy ?? new RegionGuardianRules();
             this.use = use;
+            Preference = preference;
             Guardian.Site = Place.Den;
             Workers = Array.AsReadOnly(workers);
             Events = events.AsReadOnly();
@@ -38,6 +42,7 @@ namespace ValeWardens.Region
         public Priority Priority { get; private set; }
         public IReadOnlyList<Worker> Workers { get; }
         public IReadOnlyList<RegionEvent> Events { get; }
+        public GuardianPreference Preference { get; }
         public Traveller Guardian { get; } = new Traveller();
         public int Stamina { get; private set; } = MaxStamina;
         public int Passenger { get; private set; } = -1;
@@ -145,11 +150,11 @@ namespace ValeWardens.Region
             }
         }
 
-        private void Depart(Traveller travel, Place target, string name, int evidence = 0)
+        private int Depart(Traveller travel, Place target, string name, int evidence = 0)
         {
             travel.Destination = target;
             travel.ArrivalBeat = Beat + TravelTime(travel.Site, target);
-            Record(EventKind.Depart, $"{name} leaves {travel.Site} for {target}, due beat {travel.ArrivalBeat}.", evidence);
+            return Record(EventKind.Depart, $"{name} leaves {travel.Site} for {target}, due beat {travel.ArrivalBeat}.", evidence);
         }
 
         private bool MoveTraveller(Traveller travel, string name)
@@ -289,13 +294,25 @@ namespace ValeWardens.Region
             Place? cue = site == Place.Village && Beat < requestUntil ? request : null;
             var observation = new GuardianObservation(site, cue, Stamina, Passenger >= 0,
                 site == Place.Village && Food < workers.Length, nearby.AsReadOnly(),
-                (use & RelationshipUse.Graywing) != 0 ? familiarDeparture : -1);
+                (use & RelationshipUse.Graywing) != 0 ? familiarDeparture : -1, Day * BeatsPerDay - Beat);
             var action = policy.Choose(observation);
+            bool coachable = Preference != null && policy is RegionGuardianRules &&
+                GuardianPreference.Eligible(observation, action, Beat);
+            int score = coachable ? Preference.Score(observation) : 0;
+            if (coachable && Preference.Mode != PreferenceMode.Rule && score < 0)
+                action = new GuardianAction(ActionKind.Rest);
             switch (action.Kind)
             {
                 case ActionKind.Wait: return;
                 case ActionKind.Rest:
                     Stamina = Math.Min(MaxStamina, Stamina + (site == Place.Forest ? 1 : 2));
+                    if (coachable)
+                    {
+                        int rested = Record(EventKind.EscortRest,
+                            $"Graywing lets {workers[observation.FamiliarDeparture].Name} leave and rests: " +
+                            $"{observation.Stamina}->{Stamina} stamina.");
+                        Preference.Settle(observation, Beat, rested, score, EscortChoice.Rest);
+                    }
                     return;
                 case ActionKind.Travel:
                     int cost = Passenger >= 0 ? 3 : 2;
@@ -312,7 +329,9 @@ namespace ValeWardens.Region
                             companion.FamiliarityEvidence);
                     }
                     Stamina -= cost;
-                    Depart(Guardian, action.Target, "Graywing", escort != 0 ? escort : cue == action.Target ? requestEvidence : 0);
+                    int departure = Depart(Guardian, action.Target, "Graywing",
+                        escort != 0 ? escort : cue == action.Target ? requestEvidence : 0);
+                    if (coachable) Preference.Settle(observation, Beat, departure, score, EscortChoice.Follow);
                     if (Passenger >= 0)
                     {
                         var ward = workers[Passenger].Travel;
@@ -342,6 +361,15 @@ namespace ValeWardens.Region
             }
             Record(EventKind.Recovery, "Graywing's proposed action is unavailable; it stays and rests.");
             Stamina = Math.Min(MaxStamina, Stamina + (site == Place.Forest ? 1 : 2));
+        }
+
+        public PreferenceUpdate ApplyEscortFeedback(EscortFeedback feedback)
+        {
+            if (Preference == null) throw new InvalidOperationException("This watch has no escort coaching session.");
+            var update = Preference.Teach(Beat, feedback);
+            Record(EventKind.EscortFeedback, $"Player {feedback.Verdict} for {feedback.Action} at beat {feedback.DecisionBeat}; " +
+                $"weights {update.Before} -> {update.After}.", update.ActionEvent);
+            return update;
         }
 
         private static bool FindLocal(List<LocalWorker> nearby, int person, out LocalWorker worker)

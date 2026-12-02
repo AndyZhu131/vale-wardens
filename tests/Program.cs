@@ -19,6 +19,8 @@ internal static class Program
             return RegionChecks.Survey();
         if (args.Contains("--region-trace"))
             return RegionChecks.Trace();
+        if (args.Contains("--preference-survey"))
+            return PreferenceChecks.Survey();
         if (args.Contains("--relationship-trace"))
             return RelationshipSurvey.Trace();
         if (args.Contains("--layout-trace"))
@@ -75,6 +77,12 @@ internal static class Program
             Test("region resident reads their actual rescue before choosing a reciprocal assist", RegionChecks.ResidentEffect);
             Test("region Graywing reads actual help before accompanying and shielding later work", RegionChecks.GuardianEffect);
             Test("region replay reproduces new state, chronology and command rejection", RegionChecks.Replay);
+            Test("escort coaching excludes urgent, unobserved, exhausted and noncomparable choices", PreferenceChecks.Eligibility);
+            Test("escort feedback credits exactly one actual action and can correct a later action", PreferenceChecks.Credit);
+            Test("escort weights stay bounded and malformed checkpoints are rejected", PreferenceChecks.Bounds);
+            Test("online escort weights change the live continuation while frozen and reversed controls do not", PreferenceChecks.Live);
+            Test("V2 escort replay reconstructs weights, decisions and consequences without changing V1", PreferenceChecks.Replay);
+            Test("V2 escort replay preserves the submission order of feedback on the same beat", PreferenceChecks.SameBeatReplay);
         }
         catch (Exception error)
         {

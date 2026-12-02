@@ -11,7 +11,7 @@ namespace ValeWardens.Region
     public enum EventKind
     {
         Dawn, Order, WorkChoice, Pack, Depart, Arrive, Harvest, Deliver, Injury, Recovery, Lift, Rescue,
-        Assist, Follow, Screen, Shield, Dinner, Cold, Death, Finish
+        Assist, Follow, Screen, Shield, Dinner, Cold, Death, Finish, EscortRest, EscortFeedback
     }
 
     [Flags]
@@ -96,12 +96,12 @@ namespace ValeWardens.Region
     {
         public readonly Place Location;
         public readonly Place? Request;
-        public readonly int Stamina, FamiliarDeparture;
+        public readonly int Stamina, FamiliarDeparture, BeatsToSupper;
         public readonly bool Carrying, SeesShortage;
         public readonly IReadOnlyList<LocalWorker> Nearby;
 
         internal GuardianObservation(Place location, Place? request, int stamina, bool carrying,
-            bool seesShortage, IReadOnlyList<LocalWorker> nearby, int familiarDeparture)
+            bool seesShortage, IReadOnlyList<LocalWorker> nearby, int familiarDeparture, int beatsToSupper)
         {
             Location = location;
             Request = request;
@@ -110,6 +110,7 @@ namespace ValeWardens.Region
             SeesShortage = seesShortage;
             Nearby = nearby;
             FamiliarDeparture = familiarDeparture;
+            BeatsToSupper = beatsToSupper;
         }
     }
 
