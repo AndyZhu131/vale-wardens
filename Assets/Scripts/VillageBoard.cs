@@ -1,11 +1,12 @@
 using System;
+using System.IO;
 using UnityEngine;
 
 namespace ValeWardens
 {
     public sealed class VillageBoard : MonoBehaviour
     {
-        private const int Seed = 4, CanvasWidth = 1280, CanvasHeight = 800;
+        private const int DefaultSeed = 4, CanvasWidth = 1280, CanvasHeight = 800;
         private const float TileWidth = 60, TileHeight = 55;
         private const int LogPage = 5;
         private static readonly Vector2 BoardOrigin = new Vector2(34, 146);
@@ -21,8 +22,8 @@ namespace ValeWardens
 
         private VillageClock clock;
         private Cell aim;
-        private int orderId, logOffset;
-        private string feedback;
+        private int logOffset;
+        private string feedback, checkpointNotice;
         private Texture2D circle, triangle;
         private GUIStyle title, label, small, card, logStyle, logTick, button;
         private Vector2 oldGuardian, settledGuardian;
@@ -34,7 +35,11 @@ namespace ValeWardens
         private void Awake()
         {
             Application.targetFrameRate = 60;
-            RestartWatch();
+            var args = Environment.GetCommandLineArgs();
+            int index = Array.IndexOf(args, "-valeSeed");
+            int seed = index >= 0 && index + 1 < args.Length && int.TryParse(args[index + 1], out int found)
+                ? found : DefaultSeed;
+            UseWorld(new VillageWorld(seed));
         }
 
         private void Start()
@@ -42,11 +47,11 @@ namespace ValeWardens
             if (!Array.Exists(Environment.GetCommandLineArgs(), arg => arg == "-valeSmoke")) return;
             try
             {
-                RunSmoke(-1, -1, VillageWorld.Landing, Ending.Evacuated, 2, 2);
-                RunSmoke(3, -1, VillageWorld.Landing, Ending.Victory, 3, 2);
-                RunSmoke(-1, 9, VillageWorld.Landing, Ending.Victory, 3, 2);
-                RunSmoke(9, -1, new Cell(1, 1), Ending.Lost, 1, 0);
-                Debug.Log("VALE_SMOKE PASS: scene boot, four physical outcomes, player intervention path");
+                RunSmoke(7, -1, -1, VillageWorld.Landing, Ending.Evacuated, 2, 2);
+                RunSmoke(4, 3, -1, VillageWorld.Landing, Ending.Victory, 3, 2);
+                RunSmoke(7, -1, 9, VillageWorld.Landing, Ending.Victory, 3, 2);
+                RunSmoke(7, 9, -1, new Cell(1, 1), Ending.Lost, 1, 0);
+                Debug.Log("VALE_SMOKE PASS: scene boot, four physical outcomes, checkpoint with pending order");
                 Application.Quit(0);
             }
             catch (Exception error)
@@ -56,14 +61,23 @@ namespace ValeWardens
             }
         }
 
-        private void RunSmoke(int ring, int brace, Cell target, Ending expected, int expectedSafe, int expectedGrain)
+        private void RunSmoke(int seed, int ring, int brace, Cell target, Ending expected, int expectedSafe, int expectedGrain)
         {
-            RestartWatch();
+            UseWorld(new VillageWorld(seed));
             aim = target;
             while (World.Ending == Ending.InProgress)
             {
                 if (World.Tick == ring) Send(Intervention.Ring);
                 if (World.Tick == brace) Send(Intervention.Brace);
+                if (World.OrderPending)
+                {
+                    using (var checkpoint = new StringWriter())
+                    {
+                        VillageCheckpoint.Write(checkpoint, World);
+                        using (var reader = new StringReader(checkpoint.ToString()))
+                            UseWorld(VillageCheckpoint.Read(reader));
+                    }
+                }
                 Step();
             }
             if (World.Ending != expected || World.SafeCount != expectedSafe || World.Grain != expectedGrain)
@@ -72,12 +86,13 @@ namespace ValeWardens
             Debug.Log($"VALE_SMOKE {expected} tick={World.Tick} safe={World.SafeCount} grain={World.Grain}");
         }
 
-        private void RestartWatch()
+        private void UseWorld(VillageWorld world)
         {
-            clock = new VillageClock(new VillageWorld(Seed));
+            clock = new VillageClock(world);
             aim = VillageWorld.Landing;
+            checkpointNotice = null;
             feedback = "Actions settle on the next beat.";
-            orderId = logOffset = 0;
+            logOffset = 0;
             motion = 1f;
             waterTime = 0f;
             oldGuardian = settledGuardian = Center(World.Guardian);
@@ -123,8 +138,9 @@ namespace ValeWardens
 
         private void Send(Intervention kind)
         {
+            checkpointNotice = null;
             var target = kind == Intervention.Ring ? aim : VillageWorld.Sluice;
-            var result = World.Request(++orderId, World.Tick, kind, target);
+            var result = World.Request(World.NextOrderId(), World.Tick, kind, target);
             feedback = result == OrderResult.Queued
                 ? (kind == Intervention.Ring ? "Bell queued. Advance one beat to ring." : "Board queued. Advance one beat to place it.")
                 : result == OrderResult.Illegal ? "Choose a land tile that Graywing can reach."
@@ -168,6 +184,12 @@ namespace ValeWardens
         {
             var input = Event.current;
             if (input.type != EventType.KeyDown) return;
+            if (input.control && (input.keyCode == KeyCode.S || input.keyCode == KeyCode.L))
+            {
+                Checkpoint(input.keyCode == KeyCode.L);
+                input.Use();
+                return;
+            }
             switch (input.keyCode)
             {
                 case KeyCode.Space: TogglePlay(); break;
@@ -180,6 +202,26 @@ namespace ValeWardens
                 default: return;
             }
             input.Use();
+        }
+
+        private void Checkpoint(bool load)
+        {
+            string path = Path.Combine(Application.persistentDataPath, "flood-watch.v1");
+            try
+            {
+                if (load)
+                    UseWorld(VillageCheckpoint.Load(path));
+                else
+                    VillageCheckpoint.Save(path, World);
+                checkpointNotice = load ? "Loaded the local watch. Time is held." : "Saved the current watch locally.";
+            }
+            catch (Exception error) when (error is IOException || error is InvalidDataException ||
+                error is UnauthorizedAccessException)
+            {
+                checkpointNotice = load ? "Could not load the watch. Current play was kept."
+                    : "Could not write the local checkpoint.";
+                Debug.LogWarning($"Flood Watch checkpoint: {error.GetType().Name}");
+            }
         }
 
         private void DrawHeader()
@@ -197,9 +239,15 @@ namespace ValeWardens
         private string Phase()
         {
             if (World.Ending != Ending.InProgress) return "WATCH ENDED";
-            if (World.Source >= 4) return "CREST";
-            if (World.Source >= 3) return "HIGH WATER";
-            return World.Tick < VillageWorld.WarningTick ? "LOW WATER" : "RISING WATER";
+            switch (World.Phase)
+            {
+                case FloodPhase.Rising: return "RISING WATER";
+                case FloodPhase.FirstSurge: return "FIRST SURGE";
+                case FloodPhase.Recession: return "RECESSION";
+                case FloodPhase.Crest: return "CREST";
+                case FloodPhase.Runoff: return "RUNOFF";
+                default: return "LOW WATER";
+            }
         }
 
         private void DrawVillage()
@@ -371,10 +419,11 @@ namespace ValeWardens
             bool canOrder = !World.OrderPending && World.Ending == Ending.InProgress;
             if (Control(new Rect(327, 664, 166, 43), "Ring here  [R]", canOrder)) Send(Intervention.Ring);
             if (Control(new Rect(501, 664, 182, 43), "Brace sluice  [B]", canOrder && !World.BraceSpent)) Send(Intervention.Brace);
-            if (Control(new Rect(711, 664, 103, 43), "Restart")) RestartWatch();
-            string receipt = World.OrderPending ? feedback : $"Aimed at {Place(aim)}. Choose a tile to aim the bell.";
+            if (Control(new Rect(711, 664, 103, 43), "Restart")) UseWorld(new VillageWorld(World.Seed));
+            string receipt = checkpointNotice ?? (World.OrderPending ? feedback
+                : $"Aimed at {Place(aim)}. Unmilled stock: {World.MillStock}. Seed: {World.Seed}.");
             Text(new Rect(34, 721, 780, 23), receipt, label);
-            Text(new Rect(34, 750, 780, 23), "Space play/pause  ·  → step  ·  F speed  ·  1 landing  ·  2 bridge", small);
+            Text(new Rect(34, 750, 780, 23), "Space play/pause  ·  → step  ·  F speed  ·  Ctrl+S save  ·  Ctrl+L load", small);
         }
 
         private void DrawSidebar()
@@ -391,7 +440,8 @@ namespace ValeWardens
                 + (World.BraceActive ? "diverting" : World.BraceSpent ? "board spent" : "board ready"), small);
 
             Box(new Rect(x, 271, width, 121));
-            Text(new Rect(x + 15, 277, 375, 24), $"GRAYWING   /   {IntentText(World.GuardianIntent)}", small);
+            Text(new Rect(x + 15, 277, 375, 24), $"GRAYWING  /  {IntentText(World.GuardianIntent)}  " +
+                $"·  {World.Stamina}/{VillageWorld.MaxStamina}  ·  injuries {World.Injury}", small);
             for (int i = 0; i < World.Residents.Count; i++)
             {
                 var resident = World.Residents[i];
@@ -426,6 +476,7 @@ namespace ValeWardens
                 case GoalKind.Investigate: return "CHECKING THE BELL";
                 case GoalKind.Rescue: return "REACHING A VILLAGER";
                 case GoalKind.Deliver: return "CARRYING TO THE ABBEY";
+                case GoalKind.Rest: return "RESTING";
                 default: return "WATCHING";
             }
         }
