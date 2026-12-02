@@ -29,18 +29,20 @@
 
 每拍按神迹、水情、Ivo 预警、居民行动、灰翼行动、居民浸水和终局的顺序结算。灰翼通过 `IGuardianPolicy` 选择目标，输入只有自身状态、两格内的居民、听到的钟声和三格内的 Fen 呼救。导航可以使用已知地标。世界验证目标与载重，记录实际动作和结果。居民导航仍使用当前地图通行信息，听觉使用格距。
 
-本地文件 `flood-watch.v2` 位于 Unity 的 `Application.persistentDataPath`。它保存版本、布局、种子、拍数及已受理指令。读档重建水情、角色、库存、事件和指令去重记录。只有新版文件缺失时才尝试读取原有的 `flood-watch.v1`，并按雾钟谷恢复。此后保存会写入 V2，保留 V1 文件。未知格式或布局、无效指令及读取错误会保留当前局。新文件先写到同目录的临时文件，再替换目标。读档后暂停，重新初始化界面焦点和翻页位置。
+新开的巡守包含[见证过的个体关系](flood-watch-relationships.md)。灰翼可以因听过求援而改变等距救援顺序，获救居民可能在高地实际帮助它恢复体力。纪事左侧显示拍数和事件编号。
+
+本地文件 `flood-watch.v3` 位于 Unity 的 `Application.persistentDataPath`。它保存布局、规则版本、种子、拍数及已受理指令。读档重建物理状态、关系证据和去重记录。缺少 V3 才按顺序尝试 V2、V1。旧档按经典规则继续，重新保存时写入带经典标记的 V3 文件，旧文件保留。读取失败会保留当前局。新文件先写到同目录的临时文件，再替换目标。读档后暂停，重新初始化界面焦点和翻页位置。
 
 ## 构建与核对
 
 以下命令在仓库根目录执行。Unity 需要安装 Windows Build Support（Mono）。构建脚本仅将新项目的 `Assets`、`Packages` 和 `ProjectSettings` 复制到指定输出目录。重复构建请选择新目录。
 
 ```bash
-python tools/unity.py build --unity "D:/Unity/Editors/6000.3.29f1/Editor/Unity.exe" --out runs/layouts-v2-host
-python tools/unity.py smoke --player "runs/layouts-v2-host/player/Vale Wardens.exe" --log runs/layouts-v2-host/player-smoke.log
+python tools/unity.py build --unity "D:/Unity/Editors/6000.3.29f1/Editor/Unity.exe" --out runs/relationships-v3-host
+python tools/unity.py smoke --player "runs/relationships-v3-host/player/Vale Wardens.exe" --log runs/relationships-v3-host/player-smoke.log
 ```
 
-打开 `runs/layouts-v2-host/player/Vale Wardens.exe` 进入试玩。新版无窗口测试会在三种布局上核对七条分支，其中有指令的分支会先恢复含待结算指令的存档。主机旧版构建记录仍保留。新版通过独立 C# 编译。沙箱内 Unity 许可证 IPC 连接被拒，构建尝试 95 秒超时，未生成 Player。新版 Player 和图形交互待主机验证。
+打开 `runs/relationships-v3-host/player/Vale Wardens.exe` 进入试玩。新版无窗口测试会核对七条经典分支，以及一条含亲历救援、回助与存档重放的新分支。新版通过独立 C# 编译。沙箱内许可证 IPC 连接被拒，构建尝试 95 秒超时，Player 和图形交互待主机验证。
 
 模拟测试直接编译 Unity 使用的同一份 C#。安装 .NET 8 SDK 后，在仓库根目录运行以下命令。项目无 NuGet 包依赖。
 
@@ -52,7 +54,7 @@ dotnet run -p:RestoreSources=. -- --layout-trace
 dotnet run -p:RestoreSources=. -- --survey
 ```
 
-18 项模拟回归覆盖指令合法性、去重、分洪、路径和物资、角色行为、暂停、跨布局确定性、V1 迁移、V2 磁盘读写及错误输入。用 Unity 6.3.29f1 自带的 Roslyn 和程序集独立编译了运行时及编辑器构建入口。旧雾钟谷的 `--trace` 输出与上一版保存的完整事件记录逐行一致。
+24 项模拟回归覆盖原有物理、亲历证据、关系决策对照、暂停、确定性重放、旧档迁移、磁盘读写和损坏输入。用 Unity 6.3.29f1 自带的 Roslyn 和程序集独立编译了运行时及编辑器构建入口。`--trace`、`--layout-trace` 和 `--survey` 使用经典规则。重跑的雾钟谷全量事件和 15,120 条经典布局结果均与上一版记录一致。
 
 | 已复现的新版分支 | 庇护人数 | 粮袋 | 结局 |
 | --- | ---: | ---: | --- |

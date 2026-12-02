@@ -10,8 +10,13 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        Console.OutputEncoding = System.Text.Encoding.UTF8;
         if (args.Contains("--survey"))
             return LayoutSurvey.Run();
+        if (args.Contains("--relationships"))
+            return RelationshipSurvey.Run();
+        if (args.Contains("--relationship-trace"))
+            return RelationshipSurvey.Trace();
         if (args.Contains("--layout-trace"))
             return LayoutSurvey.Trace();
         if (args.Contains("--trace"))
@@ -47,8 +52,17 @@ internal static class Program
             Test("a diversion changes dry access and delays an autonomous evacuation", ForkwaterPaths);
             Test("a narrow ford needs recession or a guardian rescue", StonecutChoices);
             Test("atomic checkpoint resumes with pending and settled orders without double settlement", Checkpoint);
-            Test("a V1 save rebuilds the original map and may be saved separately as V2", MigrateCheckpoint);
+            Test("a V1 save rebuilds the original map and may be saved separately as V3", MigrateCheckpoint);
             Test("malformed, impossible and unsupported checkpoint inputs are rejected", BadCheckpoints);
+            Test("only personally received interactions create directed evidence and the scores are bounded",
+                RelationshipChecks.Evidence);
+            Test("same observations and recorded evidence yield a different rescue when Graywing reads the relationship",
+                RelationshipChecks.GuardianChoice);
+            Test("the same rescued resident physically reciprocates only when they use their relationship",
+                RelationshipChecks.ResidentChoice);
+            Test("treatment evidence can change a later recovery destination", RelationshipChecks.CareChoice);
+            Test("V3 replays relationships and pending orders while V2 retains classic rules", RelationshipChecks.Persist);
+            Test("migration keeps old files and corrupt newest save fails explicitly", RelationshipChecks.SaveSelection);
         }
         catch (Exception error)
         {
@@ -66,7 +80,7 @@ internal static class Program
         passed++;
     }
 
-    private static void Require(bool result, string message)
+    internal static void Require(bool result, string message)
     {
         if (!result) throw new InvalidOperationException(message);
     }
@@ -74,7 +88,7 @@ internal static class Program
     private static VillageWorld Run(int seed, int ring = -1, int brace = -1, Cell? aim = null,
         List<string> frames = null)
     {
-        var world = new VillageWorld(seed);
+        var world = new VillageWorld(seed, VillageLayout.Mistbell, null, hasRelationships: false);
         while (world.Ending == Ending.InProgress)
         {
             if (world.Tick == ring)
@@ -127,7 +141,7 @@ internal static class Program
 
     private static void FloodPhases()
     {
-        var world = new VillageWorld(0);
+        var world = new VillageWorld(0, VillageLayout.Mistbell, null, hasRelationships: false);
         AdvanceTo(world, 10);
         Require(world.Phase == FloodPhase.FirstSurge && world.Depth(VillageLayout.Mistbell.Bridge) == 1, "first flood closes the bridge");
         AdvanceTo(world, 16);
@@ -137,7 +151,7 @@ internal static class Program
         Require(world.Phase == FloodPhase.Crest && world.Depth(VillageLayout.Mistbell.Bridge) == 2, "a later and higher crest closes it again");
         Require(world.Residents[1].State == ResidentState.Stranded && world.Residents[1].Exposure > 0, "no dry onward step");
 
-        var longWindow = new VillageWorld(4);
+        var longWindow = new VillageWorld(4, VillageLayout.Mistbell, null, hasRelationships: false);
         AdvanceTo(longWindow, 17);
         Require(longWindow.Phase == FloodPhase.Recession && longWindow.Residents[1].Position.Equals(VillageLayout.Mistbell.NorthBank),
             "extra dry beat lets Fen reach the other bank before the crest");
@@ -224,7 +238,7 @@ internal static class Program
     private static void ResidentDistress()
     {
         var witness = new DistressWitness();
-        var world = new VillageWorld(4, witness);
+        var world = new VillageWorld(4, VillageLayout.Mistbell, witness, hasRelationships: false);
         AdvanceTo(world, 13);
         Require(witness.HeardOutsideSight && world.Events.Any(e => e.Text.Contains("follows Fen's call")),
             "a real call causes investigation before visual contact");
@@ -302,6 +316,10 @@ internal static class Program
         AdvanceTo(tended, VillageWorld.Deadline);
         Require(tended.Injury == 0 && tended.Guardian.Equals(VillageLayout.Mistbell.Shelter) &&
             tended.Events.Count(e => e.Text.Contains("Ivo tends Graywing")) == 2, "sheltered bellkeeper can treat injuries");
+        Require(tended.RelationshipHistory.Count(e => e.Kind == InteractionKind.ReceivedCare && e.ResidentIndex == 2 &&
+                e.Witness == RelationshipWitness.Graywing) == 2 &&
+            world.RelationshipHistory.All(e => e.Kind != InteractionKind.ReceivedCare),
+            "two completed treatments credit the actual caregiver, tower rest does not");
     }
 
     private static void Clock()
@@ -327,13 +345,16 @@ internal static class Program
         Require(world.Tick == 3, "no catch-up settlement after suspension");
     }
 
-    private static string Fingerprint(VillageWorld world) => string.Join("|",
+    internal static string Fingerprint(VillageWorld world) => string.Join("|",
         new[] { $"{world.Layout.Id}:{world.Seed}:{world.Tick}:{world.Phase}:{world.Stage}:{world.AlarmTick}:{world.Guardian}:" +
             $"{world.GuardianIntent}:{world.Carrying}:{world.Stamina}:{world.Wetness}:{world.Injury}:" +
             $"{world.MillStock}:{world.Grain}:{world.SpoiledGrain}:{world.Cue}:{world.Ending}:" +
             $"{world.BraceActive}:{world.BraceSpent}:{world.OrderPending}" }
             .Concat(world.Events.Select(e => $"{e.Tick}:{e.Location}:{e.Text}"))
-            .Concat(world.Residents.Select(r => $"{r.Name}:{r.State}:{r.Position}:{r.Grain}:{r.Exposure}")));
+            .Concat(world.Residents.Select(r => $"{r.Name}:{r.State}:{r.Position}:{r.Grain}:{r.Exposure}:" +
+                $"{r.TrustInGraywing}:{r.GraywingFamiliarity}:{r.AssistedGraywing}"))
+            .Concat(world.RelationshipHistory.Select(e => $"{e.Tick}:{e.EventId}:{e.ResidentIndex}:{e.Witness}:" +
+                $"{e.Kind}:{e.Before}:{e.After}")));
 
     private static void Determinism()
     {
@@ -479,8 +500,8 @@ internal static class Program
         using var buffer = new StringWriter();
         VillageCheckpoint.Write(buffer, migrated);
         using var reader = new StringReader(buffer.ToString());
-        Require(reader.ReadLine() == "Vale Wardens Flood Watch 2" && reader.ReadLine() == "mistbell",
-            "a new write explicitly identifies the layout");
+        Require(reader.ReadLine() == "Vale Wardens Flood Watch 3" && reader.ReadLine() == "mistbell" &&
+            reader.ReadLine() == "classic", "a new write explicitly identifies the layout and preserves old rules");
         var v2 = VillageCheckpoint.Read(new StringReader(buffer.ToString()));
         AdvanceTo(migrated, VillageWorld.Deadline);
         AdvanceTo(v2, VillageWorld.Deadline);
@@ -498,7 +519,8 @@ internal static class Program
             "Vale Wardens Flood Watch 1\n0 0\n1 0 0 2 3\n2 0 1 2 3\n",
             "Vale Wardens Flood Watch 2\nunknown\n0 0\n",
             "Vale Wardens Flood Watch 2\nstonecut\n0 0\n1 0 1 2 3\n",
-            "Vale Wardens Flood Watch 3\nmistbell\n0 0\n"
+            "Vale Wardens Flood Watch 3\nmistbell\nunknown\n0 0\n",
+            "Vale Wardens Flood Watch 4\nmistbell\nrelationships\n0 0\n"
         })
         {
             try

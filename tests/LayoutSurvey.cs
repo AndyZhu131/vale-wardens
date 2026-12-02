@@ -64,7 +64,7 @@ internal static class LayoutSurvey
     internal static VillageWorld Play(VillageLayout layout, int seed, int ring, int brace, FloodPhase? trigger,
         out int orderBeat, Action<VillageWorld> frame = null, Cell? aim = null)
     {
-        var world = new VillageWorld(seed, layout);
+        var world = new VillageWorld(seed, layout, null, hasRelationships: false);
         orderBeat = -1;
         while (world.Ending == Ending.InProgress)
         {

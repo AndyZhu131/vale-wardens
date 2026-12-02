@@ -7,8 +7,20 @@ namespace ValeWardens
     public static class VillageCheckpoint
     {
         private const string LegacyFormat = "Vale Wardens Flood Watch 1";
-        private const string Format = "Vale Wardens Flood Watch 2";
+        private const string LayoutFormat = "Vale Wardens Flood Watch 2";
+        private const string Format = "Vale Wardens Flood Watch 3";
         private const int MaxBytes = 8192;
+        internal const string CurrentFileName = "flood-watch.v3";
+
+        internal static VillageWorld LoadLatest(string directory)
+        {
+            foreach (string file in new[] { CurrentFileName, "flood-watch.v2", "flood-watch.v1" })
+            {
+                string path = Path.Combine(directory, file);
+                if (File.Exists(path)) return Load(path);
+            }
+            throw new FileNotFoundException("No local Flood Watch checkpoint.");
+        }
 
         public static void Save(string path, VillageWorld world)
         {
@@ -53,6 +65,7 @@ namespace ValeWardens
                 throw new InvalidOperationException("Only the replayable guardian rules can be saved.");
             writer.WriteLine(Format);
             writer.WriteLine(world.Layout.Id);
+            writer.WriteLine(world.HasRelationships ? "relationships" : "classic");
             writer.WriteLine(FormattableString.Invariant($"{world.Seed} {world.Tick}"));
             foreach (var order in world.AcceptedOrders())
                 writer.WriteLine(FormattableString.Invariant(
@@ -65,15 +78,22 @@ namespace ValeWardens
             VillageLayout layout;
             if (version == LegacyFormat)
                 layout = VillageLayout.Mistbell;
-            else if (version == Format)
+            else if (version == LayoutFormat || version == Format)
                 layout = VillageLayout.Find(reader.ReadLine()) ?? throw new InvalidDataException("Unknown checkpoint layout.");
             else
                 throw new InvalidDataException("Unsupported Flood Watch checkpoint.");
+            bool hasRelationships = false;
+            if (version == Format)
+            {
+                string rules = reader.ReadLine();
+                if (rules == "relationships") hasRelationships = true;
+                else if (rules != "classic") throw new InvalidDataException("Unknown checkpoint rules.");
+            }
             int[] header = Parse(reader.ReadLine(), 2);
             int end = header[1];
             if (end < 0 || end > VillageWorld.Deadline) throw new InvalidDataException("Invalid checkpoint beat.");
 
-            var world = new VillageWorld(header[0], layout);
+            var world = new VillageWorld(header[0], layout, null, hasRelationships);
             string line = reader.ReadLine();
             for (int revision = 0; revision <= end; revision++)
             {

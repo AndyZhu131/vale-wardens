@@ -30,6 +30,10 @@ namespace ValeWardens
         public ResidentState State { get; internal set; }
         public int Grain { get; internal set; }
         public int Exposure { get; internal set; }
+        public int TrustInGraywing { get; internal set; }
+        public int GraywingFamiliarity { get; internal set; }
+        internal int HelpOfferEvent, RescueEvent, FamiliarityEvent;
+        internal bool AssistedGraywing;
 
         internal Resident(string name, ResidentRole role, Cell start)
         {
@@ -58,13 +62,14 @@ namespace ValeWardens
         public readonly int Index;
         public readonly Cell Position;
         public readonly ResidentState State;
-        public readonly int Weight;
-        public SeenResident(int index, Cell position, ResidentState state, int weight)
+        public readonly int Weight, Familiarity;
+        public SeenResident(int index, Cell position, ResidentState state, int weight, int familiarity)
         {
             Index = index;
             Position = position;
             State = state;
             Weight = weight;
+            Familiarity = familiarity;
         }
     }
 
@@ -76,10 +81,11 @@ namespace ValeWardens
         public readonly IReadOnlyList<SeenResident> Nearby;
         public readonly bool Carrying, FloodWarning;
         public readonly int Stamina, Wetness, Injury, LiftCapacity;
+        public readonly bool KnowsAbbeyCare;
 
         public GuardianView(Cell position, Cell? heardAt, Cell? distressAt, IReadOnlyList<SeenResident> nearby,
             bool carrying, bool floodWarning, int stamina, int wetness, int injury, int liftCapacity,
-            Cell tower, Cell shelter, Cell watchPost)
+            Cell tower, Cell shelter, Cell watchPost, bool knowsAbbeyCare)
         {
             Position = position;
             Tower = tower;
@@ -94,6 +100,7 @@ namespace ValeWardens
             Wetness = wetness;
             Injury = injury;
             LiftCapacity = liftCapacity;
+            KnowsAbbeyCare = knowsAbbeyCare;
         }
     }
 
@@ -121,7 +128,9 @@ namespace ValeWardens
 
     public sealed class GuardianRules : IGuardianPolicy
     {
-        public GuardianGoal Choose(GuardianView view)
+        public GuardianGoal Choose(GuardianView view) => Choose(view, useRelationships: true);
+
+        internal GuardianGoal Choose(GuardianView view, bool useRelationships)
         {
             if (view.Stamina <= 2)
                 return new GuardianGoal(GoalKind.Rest, view.Position);
@@ -130,8 +139,7 @@ namespace ValeWardens
             SeenResident? closest = null;
             foreach (var resident in view.Nearby)
                 if (resident.State == ResidentState.Stranded && resident.Weight <= view.LiftCapacity &&
-                    (!closest.HasValue || view.Position.Distance(resident.Position) <
-                        view.Position.Distance(closest.Value.Position)))
+                    (!closest.HasValue || PreferResident(view.Position, resident, closest.Value, useRelationships)))
                     closest = resident;
             if (closest.HasValue)
                 return new GuardianGoal(GoalKind.Rescue, closest.Value.Position, closest.Value.Index);
@@ -140,7 +148,9 @@ namespace ValeWardens
                 return new GuardianGoal(GoalKind.Rest, view.Position);
             if (view.Injury >= 2)
                 return new GuardianGoal(GoalKind.Rest,
-                    view.Position.Distance(view.Shelter) < view.Position.Distance(view.Tower)
+                    view.Position.Distance(view.Shelter) < view.Position.Distance(view.Tower) ||
+                        (useRelationships && view.KnowsAbbeyCare &&
+                            view.Position.Distance(view.Shelter) <= view.Position.Distance(view.Tower) + 1)
                         ? view.Shelter : view.Tower);
             if (view.HeardAt.HasValue)
                 return new GuardianGoal(GoalKind.Investigate, view.HeardAt.Value);
@@ -148,12 +158,19 @@ namespace ValeWardens
                 return new GuardianGoal(GoalKind.Investigate, view.DistressAt.Value);
             return new GuardianGoal(GoalKind.Watch, view.FloodWarning ? view.WatchPost : view.Tower);
         }
+
+        private static bool PreferResident(Cell from, SeenResident candidate, SeenResident current, bool useRelationships)
+        {
+            int distance = from.Distance(candidate.Position).CompareTo(from.Distance(current.Position));
+            return distance < 0 || (distance == 0 && useRelationships && candidate.Familiarity > current.Familiarity);
+        }
     }
 
     public sealed class VillageWorld
     {
         public const int Width = 13, Height = 9, Deadline = 34, GrainNeeded = 2;
         public const int MaxStamina = 14;
+        public const int MaxRelationship = 3;
         private const int Sight = 2, Hearing = 9, DistressRange = 3, CueDuration = 9, ExposureLimit = 5;
         private const int PassengerWeight = 2, LiftEffort = 2;
         private static readonly GuardianRules DefaultPolicy = new GuardianRules();
@@ -180,6 +197,10 @@ namespace ValeWardens
         private readonly IGuardianPolicy policy;
         private readonly Resident[] residents;
         private readonly List<VillageEvent> events = new List<VillageEvent>();
+        private readonly List<RelationshipEvidence> relationshipEvidence = new List<RelationshipEvidence>();
+        private readonly RelationshipUse relationshipUse;
+        private bool heardFen;
+        private int abbeyCareEvent;
         private readonly Dictionary<int, Order> orders = new Dictionary<int, Order>();
         private Order? pending;
         private int braceUntil, cueUntil, carrying = -1;
@@ -223,7 +244,9 @@ namespace ValeWardens
         public int LiftCapacity => 4 - Injury - (Wetness >= 2 ? 1 : 0);
         public IReadOnlyList<Resident> Residents { get; }
         public IReadOnlyList<VillageEvent> Events { get; }
-        internal bool CanCheckpoint => policy is GuardianRules;
+        public IReadOnlyList<RelationshipEvidence> RelationshipHistory { get; }
+        internal bool HasRelationships { get; }
+        internal bool CanCheckpoint => policy is GuardianRules && relationshipUse == RelationshipUse.Both;
 
         internal int NextOrderId()
         {
@@ -246,11 +269,19 @@ namespace ValeWardens
         }
 
         public VillageWorld(int seed, VillageLayout layout, IGuardianPolicy policy = null)
+            : this(seed, layout, policy, true, RelationshipUse.Both)
+        {
+        }
+
+        internal VillageWorld(int seed, VillageLayout layout, IGuardianPolicy policy,
+            bool hasRelationships, RelationshipUse relationshipUse = RelationshipUse.Both)
         {
             Seed = seed;
             Layout = layout ?? throw new ArgumentNullException(nameof(layout));
             Guardian = Tower;
             this.policy = policy ?? DefaultPolicy;
+            HasRelationships = hasRelationships;
+            this.relationshipUse = relationshipUse;
             uint variation = unchecked((uint)seed * 1664525u + 1013904223u) >> 16;
             firstSurge = 8 + (int)(variation % 3);
             recession = firstSurge + 6 + (int)((variation / 72) % (uint)Layout.SurgeLengthVariation);
@@ -263,6 +294,7 @@ namespace ValeWardens
             residents = new[] { miller, ferrier, bellkeeper };
             Residents = Array.AsReadOnly(residents);
             Events = events.AsReadOnly();
+            RelationshipHistory = relationshipEvidence.AsReadOnly();
             previousGoal = new GuardianGoal(GoalKind.Watch, Tower);
             Record("The village wakes below the bell. High water is coming.", Tower);
         }
@@ -424,8 +456,12 @@ namespace ValeWardens
 
         private void MoveResident(Resident resident)
         {
-            if (resident.State == ResidentState.Safe || resident.State == ResidentState.Missing ||
-                resident.State == ResidentState.Carried)
+            if (resident.State == ResidentState.Safe)
+            {
+                TryAssistGraywing(resident);
+                return;
+            }
+            if (resident.State == ResidentState.Missing || resident.State == ResidentState.Carried)
                 return;
 
             if (resident.State == ResidentState.Working && Depth(resident.Position) == 0)
@@ -498,21 +534,45 @@ namespace ValeWardens
                 : $"{resident.Name} cannot reach high ground on foot and waits for help.", resident.Position);
         }
 
+        private void TryAssistGraywing(Resident resident)
+        {
+            if (!HasRelationships || (relationshipUse & RelationshipUse.Resident) == 0 ||
+                resident.TrustInGraywing < 2 || resident.AssistedGraywing || carrying >= 0 ||
+                !resident.Position.Equals(Guardian) || Depth(Guardian) != 0 || Stamina > MaxStamina - 3)
+                return;
+
+            resident.AssistedGraywing = true;
+            Stamina += 3;
+            int evidence = Record($"{resident.Name} helps Graywing recover 3 stamina after rescue #{resident.RescueEvent}.",
+                Guardian);
+            Relate(resident, InteractionKind.AssistedRecovery, RelationshipWitness.Graywing, evidence, 1);
+        }
+
         private GuardianView Observe()
         {
             var nearby = new List<SeenResident>(residents.Length);
             Cell? distress = null;
+            if (ferrier.State == ResidentState.Stranded && Guardian.Distance(ferrier.Position) <= DistressRange)
+            {
+                distress = ferrier.Position;
+                if (HasRelationships && !heardFen)
+                {
+                    heardFen = true;
+                    int evidence = Record("Graywing hears Fen's call for help nearby.", Guardian);
+                    Relate(ferrier, InteractionKind.HeardCall, RelationshipWitness.Graywing, evidence, 1);
+                }
+            }
+            bool useFamiliarity = HasRelationships && (relationshipUse & RelationshipUse.Graywing) != 0;
             for (int index = 0; index < residents.Length; index++)
             {
                 var resident = residents[index];
                 int distance = Guardian.Distance(resident.Position);
                 if (distance <= Sight)
-                    nearby.Add(new SeenResident(index, resident.Position, resident.State, PassengerWeight + resident.Grain));
-                if (resident.Role == ResidentRole.Ferrier && resident.State == ResidentState.Stranded && distance <= DistressRange)
-                    distress = resident.Position;
+                    nearby.Add(new SeenResident(index, resident.Position, resident.State, PassengerWeight + resident.Grain,
+                        useFamiliarity ? resident.GraywingFamiliarity : 0));
             }
             return new GuardianView(Guardian, cue, distress, nearby.AsReadOnly(), carrying >= 0, warningHeard,
-                Stamina, Wetness, Injury, LiftCapacity, Tower, Shelter, NorthBank);
+                Stamina, Wetness, Injury, LiftCapacity, Tower, Shelter, NorthBank, useFamiliarity && abbeyCareEvent != 0);
         }
 
         private void ActGuardian()
@@ -523,6 +583,17 @@ namespace ValeWardens
             {
                 Record("The guardian policy proposed a goal outside Graywing's available observations or actions.", Guardian);
                 goal = DefaultPolicy.Choose(view);
+            }
+            if (HasRelationships && policy is GuardianRules && !goal.Equals(DefaultPolicy.Choose(view, false)))
+            {
+                if (goal.Kind == GoalKind.Rescue)
+                {
+                    var resident = residents[goal.ResidentIndex];
+                    Record($"Graywing recognizes {resident.Name} from encounter #{resident.FamiliarityEvent} " +
+                        "and picks them over an equally close rescue.", Guardian);
+                }
+                if (goal.Kind == GoalKind.Rest)
+                    Record($"Earlier care #{abbeyCareEvent} draws Graywing to the abbey.", Guardian);
             }
             if (!goal.Equals(previousGoal))
             {
@@ -571,7 +642,12 @@ namespace ValeWardens
                 if (Guardian.Equals(Shelter))
                 {
                     carrying = -1;
-                    Record($"Graywing sets {passenger.Name} down on high ground.", Shelter);
+                    int evidence = Record($"Graywing sets {passenger.Name} down on high ground.", Shelter);
+                    if (HasRelationships)
+                    {
+                        passenger.RescueEvent = evidence;
+                        Relate(passenger, InteractionKind.ArrivedByRescue, RelationshipWitness.Resident, evidence, 2);
+                    }
                     ShelterResident(passenger);
                 }
             }
@@ -592,10 +668,36 @@ namespace ValeWardens
 
             if (carrying < 0 && goal.Kind == GoalKind.Rescue && Guardian.Equals(goal.Target))
                 Record("Graywing cannot lift the load in its current condition.", Guardian);
+            if (HasRelationships && carrying < 0 && goal.Kind == GoalKind.Rescue &&
+                Guardian.Distance(goal.Target) <= 1)
+                OfferHelp(residents[goal.ResidentIndex]);
             if (!moved && !(goal.Kind == GoalKind.Rescue && carrying >= 0))
                 RestGuardian();
             else
                 treatmentBeats = 0;
+        }
+
+        private void OfferHelp(Resident resident)
+        {
+            if (resident.HelpOfferEvent != 0) return;
+            resident.HelpOfferEvent = Record($"Graywing signals to nearby {resident.Name} that it is trying to help.",
+                Guardian);
+            Relate(resident, InteractionKind.OfferedHelp, RelationshipWitness.Resident, resident.HelpOfferEvent, 1);
+        }
+
+        private void Relate(Resident resident, InteractionKind kind, RelationshipWitness witness, int eventId, int amount)
+        {
+            bool graywing = witness == RelationshipWitness.Graywing;
+            int before = graywing ? resident.GraywingFamiliarity : resident.TrustInGraywing;
+            int after = Math.Min(MaxRelationship, before + amount);
+            if (graywing)
+            {
+                resident.GraywingFamiliarity = after;
+                if (after > before) resident.FamiliarityEvent = eventId;
+            }
+            else resident.TrustInGraywing = after;
+            relationshipEvidence.Add(new RelationshipEvidence(eventId, Tick, Array.IndexOf(residents, resident),
+                witness, kind, before, after));
         }
 
         private void SettleGuardianExposure()
@@ -622,8 +724,13 @@ namespace ValeWardens
             if (++treatmentBeats < 2) return;
             treatmentBeats = 0;
             Injury--;
-            Record(treated ? "Ivo tends Graywing's injury at the abbey."
+            int evidence = Record(treated ? "Ivo tends Graywing's injury at the abbey."
                 : "Graywing recovers from an injury while resting at the tower.", Guardian);
+            if (HasRelationships && treated)
+            {
+                abbeyCareEvent = evidence;
+                Relate(bellkeeper, InteractionKind.ReceivedCare, RelationshipWitness.Graywing, evidence, 1);
+            }
         }
 
         private bool ValidGoal(GuardianView view, GuardianGoal goal)
@@ -711,7 +818,11 @@ namespace ValeWardens
             return null;
         }
 
-        private void Record(string text, Cell? location) => events.Add(new VillageEvent(Tick, text, location));
+        private int Record(string text, Cell? location)
+        {
+            events.Add(new VillageEvent(Tick, text, location));
+            return events.Count;
+        }
     }
 
     public sealed class VillageClock

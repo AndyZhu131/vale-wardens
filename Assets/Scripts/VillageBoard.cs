@@ -58,7 +58,8 @@ namespace ValeWardens
                 RunSmoke(VillageLayout.Forkwater, 4, -1, -1, VillageLayout.Forkwater.Landing, Ending.Victory, 3, 2);
                 RunSmoke(VillageLayout.Stonecut, 4, -1, 9, VillageLayout.Stonecut.Landing, Ending.Evacuated, 2, 2);
                 RunSmoke(VillageLayout.Stonecut, 4, -1, 22, VillageLayout.Stonecut.Landing, Ending.Victory, 3, 2);
-                Debug.Log("VALE_SMOKE PASS: scene boot, physical outcomes, checkpoint with pending order");
+                RunSmoke(mistbell, 4, -1, -1, mistbell.Landing, Ending.Victory, 3, 2, relationships: true);
+                Debug.Log("VALE_SMOKE PASS: scene boot, physical outcomes, pending orders and reciprocal evidence");
                 Application.Quit(0);
             }
             catch (Exception error)
@@ -69,15 +70,15 @@ namespace ValeWardens
         }
 
         private void RunSmoke(VillageLayout layout, int seed, int ring, int brace, Cell target,
-            Ending expected, int expectedSafe, int expectedGrain)
+            Ending expected, int expectedSafe, int expectedGrain, bool relationships = false)
         {
-            UseWorld(new VillageWorld(seed, layout));
+            UseWorld(new VillageWorld(seed, layout, null, hasRelationships: relationships));
             aim = target;
             while (World.Ending == Ending.InProgress)
             {
                 if (World.Tick == ring) Send(Intervention.Ring);
                 if (World.Tick == brace) Send(Intervention.Brace);
-                if (World.OrderPending)
+                if (World.OrderPending || (relationships && World.Tick == 25))
                 {
                     using (var checkpoint = new StringWriter())
                     {
@@ -91,6 +92,9 @@ namespace ValeWardens
             if (World.Ending != expected || World.SafeCount != expectedSafe || World.Grain != expectedGrain)
                 throw new InvalidOperationException($"Expected {expected}, {expectedSafe}, {expectedGrain}. " +
                     $"Got {World.Ending}, {World.SafeCount}, {World.Grain}.");
+            if (relationships && (!World.Residents[1].AssistedGraywing ||
+                World.Residents[1].TrustInGraywing != VillageWorld.MaxRelationship))
+                throw new InvalidOperationException("Expected Fen to remember the rescue and assist Graywing.");
             Debug.Log($"VALE_SMOKE {layout.Id} {expected} tick={World.Tick} safe={World.SafeCount} grain={World.Grain}");
         }
 
@@ -215,17 +219,16 @@ namespace ValeWardens
 
         private void Checkpoint(bool load)
         {
-            string path = Path.Combine(Application.persistentDataPath, "flood-watch.v2");
+            string directory = Application.persistentDataPath;
             try
             {
                 if (load)
-                {
-                    if (!File.Exists(path)) path = Path.Combine(Application.persistentDataPath, "flood-watch.v1");
-                    UseWorld(VillageCheckpoint.Load(path));
-                }
+                    UseWorld(VillageCheckpoint.LoadLatest(directory));
                 else
-                    VillageCheckpoint.Save(path, World);
-                checkpointNotice = load ? "Loaded the local watch. Time is held." : "Saved the current watch locally.";
+                    VillageCheckpoint.Save(Path.Combine(directory, VillageCheckpoint.CurrentFileName), World);
+                checkpointNotice = load
+                    ? (World.HasRelationships ? "Loaded the local watch. Time is held." : "Loaded with classic rules. Time is held.")
+                    : "Saved the current watch locally.";
             }
             catch (Exception error) when (error is IOException || error is InvalidDataException ||
                 error is UnauthorizedAccessException)
@@ -445,7 +448,8 @@ namespace ValeWardens
             bool canOrder = !World.OrderPending && World.Ending == Ending.InProgress;
             if (Control(new Rect(327, 664, 166, 43), "Ring here  [R]", canOrder)) Send(Intervention.Ring);
             if (Control(new Rect(501, 664, 182, 43), "Brace sluice  [B]", canOrder && !World.BraceSpent)) Send(Intervention.Brace);
-            if (Control(new Rect(711, 664, 103, 43), "Restart")) UseWorld(new VillageWorld(World.Seed, World.Layout));
+            if (Control(new Rect(711, 664, 103, 43), "Restart"))
+                UseWorld(new VillageWorld(World.Seed, World.Layout, null, World.HasRelationships));
             string receipt = checkpointNotice ?? (World.OrderPending ? feedback
                 : $"Aimed at {Place(aim)}. Unmilled stock: {World.MillStock}. Seed: {World.Seed}.");
             Text(new Rect(34, 721, 780, 23), receipt, label);
@@ -484,7 +488,7 @@ namespace ValeWardens
             {
                 var entry = World.Events[end - i - 1];
                 float y = 442 + i * 41;
-                Text(new Rect(x + 15, y, 28, 24), $"{entry.Tick:00}", logTick);
+                Text(new Rect(x + 15, y, 34, 38), $"{entry.Tick:00}\n#{end - i}", logTick);
                 Text(new Rect(x + 50, y, 340, 38), entry.Text, logStyle);
             }
             if (Control(new Rect(x + 15, 650, 75, 25), "Earlier", end > LogPage)) logOffset += LogPage;
