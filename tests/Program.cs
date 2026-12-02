@@ -15,6 +15,10 @@ internal static class Program
             return LayoutSurvey.Run();
         if (args.Contains("--relationships"))
             return RelationshipSurvey.Run();
+        if (args.Contains("--region-survey"))
+            return RegionChecks.Survey();
+        if (args.Contains("--region-trace"))
+            return RegionChecks.Trace();
         if (args.Contains("--relationship-trace"))
             return RelationshipSurvey.Trace();
         if (args.Contains("--layout-trace"))
@@ -63,6 +67,14 @@ internal static class Program
             Test("treatment evidence can change a later recovery destination", RelationshipChecks.CareChoice);
             Test("V3 replays relationships and pending orders while V2 retains classic rules", RelationshipChecks.Persist);
             Test("migration keeps old files and corrupt newest save fails explicitly", RelationshipChecks.SaveSelection);
+            Test("region journeys take bounded time and only co-located observers get requests and workers", RegionChecks.Travel);
+            Test("region rejects stale commands, repeated same-day requests and remote guardian actions", RegionChecks.Validation);
+            Test("region conserves all packed and stored resources at each beat", RegionChecks.Accounting);
+            Test("region priorities change work and an observed crisis can leave supper and reserves short", RegionChecks.Economy);
+            Test("a third missed local meal removes the worker and settles losses", RegionChecks.Starvation);
+            Test("region resident reads their actual rescue before choosing a reciprocal assist", RegionChecks.ResidentEffect);
+            Test("region Graywing reads actual help before accompanying and shielding later work", RegionChecks.GuardianEffect);
+            Test("region replay reproduces new state, chronology and command rejection", RegionChecks.Replay);
         }
         catch (Exception error)
         {

@@ -31,5 +31,6 @@ hosts.yml
 [Bb]uilds/
 [Uu]ser[Ss]ettings/
 /tests/bin/
+/tools/Region/bin/
 __pycache__/
 .venv/

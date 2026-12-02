@@ -9,5 +9,6 @@
     <Compile Include="../Assets/Scripts/VillageCheckpoint.cs" Link="VillageCheckpoint.cs" />
     <Compile Include="../Assets/Scripts/VillageLayout.cs" Link="VillageLayout.cs" />
     <Compile Include="../Assets/Scripts/RelationshipEvidence.cs" Link="RelationshipEvidence.cs" />
+    <Compile Include="../Assets/Scripts/Region/*.cs" />
   </ItemGroup>
 </Project>
