@@ -47,8 +47,8 @@ def smoke(args):
     run([str(player), "-batchmode", "-nographics", "-valeSmoke", "-logFile", str(log)], log, 60)
     lines = log.read_text(encoding="utf-8", errors="replace").splitlines() if log.exists() else []
     receipts = [line for line in lines if line.startswith("VALE_SMOKE ")]
-    if len(receipts) != 5 or not receipts[-1].startswith("VALE_SMOKE PASS"):
-        raise SystemExit(f"The player did not report the four expected outcomes. See {log}.")
+    if len(receipts) != 8 or not receipts[-1].startswith("VALE_SMOKE PASS"):
+        raise SystemExit(f"The player did not report the seven expected outcomes. See {log}.")
     print("\n".join(receipts))
 
 
@@ -59,7 +59,7 @@ def main():
     build_command.add_argument("--unity", type=Path, required=True)
     build_command.add_argument("--out", type=Path, required=True, help="A new build output directory.")
     build_command.set_defaults(action=build)
-    smoke_command = commands.add_parser("smoke", help="Start the built scene and settle four outcomes.")
+    smoke_command = commands.add_parser("smoke", help="Start the built scene and settle seven outcomes.")
     smoke_command.add_argument("--player", type=Path, required=True)
     smoke_command.add_argument("--log", type=Path, required=True, help="A new smoke log file.")
     smoke_command.set_defaults(action=smoke)

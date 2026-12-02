@@ -11,19 +11,9 @@ internal static class Program
     private static int Main(string[] args)
     {
         if (args.Contains("--survey"))
-        {
-            for (int seed = 0; seed < 24; seed++)
-            {
-                var plain = Run(seed);
-                var called = Run(seed, ring: 3);
-                var early = Run(seed, brace: 0);
-                var held = Run(seed, brace: 9);
-                var wrong = Run(seed, ring: 9, aim: new Cell(1, 1));
-                Console.WriteLine($"{seed}: {string.Join(" | ", new[] { plain, called, early, held, wrong }
-                    .Select(w => $"{w.Ending}:{w.SafeCount}:{w.Grain}"))}");
-            }
-            return 0;
-        }
+            return LayoutSurvey.Run();
+        if (args.Contains("--layout-trace"))
+            return LayoutSurvey.Trace();
         if (args.Contains("--trace"))
         {
             foreach (var (seed, ring, brace, west) in new[]
@@ -31,7 +21,7 @@ internal static class Program
                     (4, 9, -1, true), (0, -1, -1, false), (7, -1, -1, false),
                     (7, 9, -1, true), (7, -1, 9, false), (7, -1, 0, false) })
             {
-                var world = Run(seed, ring, brace, west ? new Cell(1, 1) : VillageWorld.Landing);
+                var world = Run(seed, ring, brace, west ? new Cell(1, 1) : VillageLayout.Mistbell.Landing);
                 Console.WriteLine($"=== {seed} ring {ring} brace {brace} west {west}: {world.Ending}");
                 foreach (var entry in world.Events)
                     Console.WriteLine($"{entry.Tick,2} {entry.Location} {entry.Text}");
@@ -54,7 +44,10 @@ internal static class Program
             Test("pause, stepping and speed control world time", Clock);
             Test("seed and command schedule reproduce the full scene and receipts", Determinism);
             Test("new and legacy schedules settle victories, partial evacuation and failure", Endings);
+            Test("a diversion changes dry access and delays an autonomous evacuation", ForkwaterPaths);
+            Test("a narrow ford needs recession or a guardian rescue", StonecutChoices);
             Test("atomic checkpoint resumes with pending and settled orders without double settlement", Checkpoint);
+            Test("a V1 save rebuilds the original map and may be saved separately as V2", MigrateCheckpoint);
             Test("malformed, impossible and unsupported checkpoint inputs are rejected", BadCheckpoints);
         }
         catch (Exception error)
@@ -85,10 +78,10 @@ internal static class Program
         while (world.Ending == Ending.InProgress)
         {
             if (world.Tick == ring)
-                Require(world.Request(1, world.Tick, Intervention.Ring, aim ?? VillageWorld.Landing) ==
+                Require(world.Request(1, world.Tick, Intervention.Ring, aim ?? VillageLayout.Mistbell.Landing) ==
                     OrderResult.Queued, "ring queued");
             if (world.Tick == brace)
-                Require(world.Request(2, world.Tick, Intervention.Brace, VillageWorld.Sluice) == OrderResult.Queued, "brace queued");
+                Require(world.Request(2, world.Tick, Intervention.Brace, VillageLayout.Mistbell.Sluice) == OrderResult.Queued, "brace queued");
             world.Advance();
             frames?.Add(Fingerprint(world));
         }
@@ -99,17 +92,17 @@ internal static class Program
     {
         var world = new VillageWorld(4);
         Require(world.Request(1, 0, Intervention.Ring, new Cell(-1, 3)) == OrderResult.Illegal, "off-map order");
-        Require(world.Request(1, 0, Intervention.Brace, VillageWorld.Mill) == OrderResult.Illegal, "wrong object");
-        Require(world.Request(1, 0, (Intervention)999, VillageWorld.Sluice) == OrderResult.Illegal, "unknown order");
-        Require(world.Request(1, 9, Intervention.Brace, VillageWorld.Sluice) == OrderResult.Stale, "future revision");
-        Require(world.Request(1, 0, Intervention.Brace, VillageWorld.Sluice) == OrderResult.Queued, "accepted order");
-        Require(world.Request(1, 0, Intervention.Brace, VillageWorld.Sluice) == OrderResult.Duplicate, "retry in flight");
-        Require(world.Request(1, 0, Intervention.Ring, VillageWorld.Landing) == OrderResult.Conflict, "ID changed");
-        Require(world.Request(2, 0, Intervention.Ring, VillageWorld.Landing) == OrderResult.Busy, "one order per tick");
+        Require(world.Request(1, 0, Intervention.Brace, VillageLayout.Mistbell.Mill) == OrderResult.Illegal, "wrong object");
+        Require(world.Request(1, 0, (Intervention)999, VillageLayout.Mistbell.Sluice) == OrderResult.Illegal, "unknown order");
+        Require(world.Request(1, 9, Intervention.Brace, VillageLayout.Mistbell.Sluice) == OrderResult.Stale, "future revision");
+        Require(world.Request(1, 0, Intervention.Brace, VillageLayout.Mistbell.Sluice) == OrderResult.Queued, "accepted order");
+        Require(world.Request(1, 0, Intervention.Brace, VillageLayout.Mistbell.Sluice) == OrderResult.Duplicate, "retry in flight");
+        Require(world.Request(1, 0, Intervention.Ring, VillageLayout.Mistbell.Landing) == OrderResult.Conflict, "ID changed");
+        Require(world.Request(2, 0, Intervention.Ring, VillageLayout.Mistbell.Landing) == OrderResult.Busy, "one order per tick");
         Require(!world.BraceSpent && world.Tick == 0, "orders settle with the next tick only");
         world.Advance();
-        Require(world.Request(1, 0, Intervention.Brace, VillageWorld.Sluice) == OrderResult.Duplicate, "late retry");
-        Require(world.Request(3, 1, Intervention.Brace, VillageWorld.Sluice) == OrderResult.Spent, "separate repeat");
+        Require(world.Request(1, 0, Intervention.Brace, VillageLayout.Mistbell.Sluice) == OrderResult.Duplicate, "late retry");
+        Require(world.Request(3, 1, Intervention.Brace, VillageLayout.Mistbell.Sluice) == OrderResult.Spent, "separate repeat");
         world.Advance();
         Require(world.Events.Count(e => e.Text.Contains("lifts the oak board")) == 1, "exactly one physical settlement");
     }
@@ -119,12 +112,12 @@ internal static class Program
         var held = new VillageWorld(4);
         var plain = new VillageWorld(4);
         for (int i = 0; i < 4; i++) { held.Advance(); plain.Advance(); }
-        held.Request(1, held.Tick, Intervention.Brace, VillageWorld.Sluice);
+        held.Request(1, held.Tick, Intervention.Brace, VillageLayout.Mistbell.Sluice);
         for (int i = 0; i < 7; i++) { held.Advance(); plain.Advance(); }
         Require(held.Source == plain.Source && held.Diverted == 2, "conserved inflow");
-        Require(held.Depth(VillageWorld.Bridge) == 0 && plain.Depth(VillageWorld.Bridge) == 1, "paired bridge openness");
+        Require(held.Depth(VillageLayout.Mistbell.Bridge) == 0 && plain.Depth(VillageLayout.Mistbell.Bridge) == 1, "paired bridge openness");
         Require(held.Advance(), "next beat settles");
-        Require(!held.BraceActive && held.Depth(VillageWorld.Bridge) > 0, "flow returns after board expires");
+        Require(!held.BraceActive && held.Depth(VillageLayout.Mistbell.Bridge) > 0, "flow returns after board expires");
     }
 
     private static void AdvanceTo(VillageWorld world, int tick)
@@ -136,17 +129,17 @@ internal static class Program
     {
         var world = new VillageWorld(0);
         AdvanceTo(world, 10);
-        Require(world.Phase == FloodPhase.FirstSurge && world.Depth(VillageWorld.Bridge) == 1, "first flood closes the bridge");
+        Require(world.Phase == FloodPhase.FirstSurge && world.Depth(VillageLayout.Mistbell.Bridge) == 1, "first flood closes the bridge");
         AdvanceTo(world, 16);
-        Require(world.Phase == FloodPhase.Recession && world.Depth(VillageWorld.Bridge) == 0, "falling water reopens the bridge");
-        Require(world.Residents[1].Position.Equals(VillageWorld.Bridge), "Fen physically enters the dry bridge");
+        Require(world.Phase == FloodPhase.Recession && world.Depth(VillageLayout.Mistbell.Bridge) == 0, "falling water reopens the bridge");
+        Require(world.Residents[1].Position.Equals(VillageLayout.Mistbell.Bridge), "Fen physically enters the dry bridge");
         world.Advance();
-        Require(world.Phase == FloodPhase.Crest && world.Depth(VillageWorld.Bridge) == 2, "a later and higher crest closes it again");
+        Require(world.Phase == FloodPhase.Crest && world.Depth(VillageLayout.Mistbell.Bridge) == 2, "a later and higher crest closes it again");
         Require(world.Residents[1].State == ResidentState.Stranded && world.Residents[1].Exposure > 0, "no dry onward step");
 
         var longWindow = new VillageWorld(4);
         AdvanceTo(longWindow, 17);
-        Require(longWindow.Phase == FloodPhase.Recession && longWindow.Residents[1].Position.Equals(VillageWorld.NorthBank),
+        Require(longWindow.Phase == FloodPhase.Recession && longWindow.Residents[1].Position.Equals(VillageLayout.Mistbell.NorthBank),
             "extra dry beat lets Fen reach the other bank before the crest");
     }
 
@@ -155,15 +148,15 @@ internal static class Program
         var world = new VillageWorld(4);
         AdvanceTo(world, 8);
         Require(world.Residents[0].Grain == 2 && world.MillStock == 0, "miller converts existing stock into carried grain");
-        Require(world.Residents[2].Position.Equals(VillageWorld.Tower) && !world.AlarmTick.HasValue,
+        Require(world.Residents[2].Position.Equals(VillageLayout.Mistbell.Tower) && !world.AlarmTick.HasValue,
             "the bellkeeper must reach the gauge");
-        Require(world.Residents[1].Position.Equals(VillageWorld.Landing), "ferrier still waiting for a neighbor");
+        Require(world.Residents[1].Position.Equals(VillageLayout.Mistbell.Landing), "ferrier still waiting for a neighbor");
         world.Advance();
-        Require(world.AlarmTick == 9 && !world.Residents[0].Position.Equals(VillageWorld.Mill), "Ivo warns Mara, who leaves");
+        Require(world.AlarmTick == 9 && !world.Residents[0].Position.Equals(VillageLayout.Mistbell.Mill), "Ivo warns Mara, who leaves");
 
         var muted = new VillageWorld(4);
         AdvanceTo(muted, 7);
-        muted.Request(1, 7, Intervention.Brace, VillageWorld.Sluice);
+        muted.Request(1, 7, Intervention.Brace, VillageLayout.Mistbell.Sluice);
         AdvanceTo(muted, 10);
         world.Advance();
         Require(!muted.AlarmTick.HasValue && muted.Residents[0].State == ResidentState.Working,
@@ -188,7 +181,7 @@ internal static class Program
         public GuardianGoal Choose(GuardianView view)
         {
             Require(view.Nearby.All(r => r.Position.Distance(view.Position) <= 2), "private card sight boundary");
-            return new GuardianGoal(GoalKind.Rescue, VillageWorld.Landing, 1);
+            return new GuardianGoal(GoalKind.Rescue, VillageLayout.Mistbell.Landing, 1);
         }
     }
 
@@ -196,7 +189,7 @@ internal static class Program
     {
         var world = new VillageWorld(4, new InvalidRescue());
         world.Advance();
-        Require(world.Guardian.Equals(VillageWorld.Tower) && world.Carrying == -1, "hidden target rejected");
+        Require(world.Guardian.Equals(VillageLayout.Mistbell.Tower) && world.Carrying == -1, "hidden target rejected");
         Require(world.Events.Any(e => e.Text.Contains("outside Graywing's available observations")), "rejection traced");
     }
 
@@ -204,12 +197,12 @@ internal static class Program
     {
         var plain = new VillageWorld(4);
         var called = new VillageWorld(4);
-        called.Request(1, 0, Intervention.Ring, VillageWorld.Landing);
+        called.Request(1, 0, Intervention.Ring, VillageLayout.Mistbell.Landing);
         plain.Advance();
         called.Advance();
         Require(called.GuardianIntent == GoalKind.Investigate, "distinct intent");
-        Require(called.Guardian.Distance(VillageWorld.Tower) == 1, "real movement by one cell");
-        Require(plain.Guardian.Equals(VillageWorld.Tower) && called.Stage == plain.Stage, "bell changes attention only");
+        Require(called.Guardian.Distance(VillageLayout.Mistbell.Tower) == 1, "real movement by one cell");
+        Require(plain.Guardian.Equals(VillageLayout.Mistbell.Tower) && called.Stage == plain.Stage, "bell changes attention only");
     }
 
     private sealed class DistressWitness : IGuardianPolicy
@@ -281,10 +274,10 @@ internal static class Program
         public GuardianGoal Choose(GuardianView view)
         {
             if (view.Injury >= 2) retreat = true;
-            if (retreat) return new GuardianGoal(GoalKind.Rest, seekCare ? VillageWorld.Shelter : VillageWorld.Tower);
+            if (retreat) return new GuardianGoal(GoalKind.Rest, seekCare ? VillageLayout.Mistbell.Shelter : VillageLayout.Mistbell.Tower);
             if (view.HeardAt.HasValue) return new GuardianGoal(GoalKind.Investigate, view.HeardAt.Value);
-            if (view.Position.Equals(VillageWorld.Bridge)) return new GuardianGoal(GoalKind.Rest, view.Position);
-            return new GuardianGoal(GoalKind.Watch, VillageWorld.Tower);
+            if (view.Position.Equals(VillageLayout.Mistbell.Bridge)) return new GuardianGoal(GoalKind.Rest, view.Position);
+            return new GuardianGoal(GoalKind.Watch, VillageLayout.Mistbell.Tower);
         }
     }
 
@@ -293,21 +286,21 @@ internal static class Program
         var world = new VillageWorld(0, new BridgeObserver());
         var control = new VillageWorld(0, new BridgeObserver());
         AdvanceTo(world, 14);
-        world.Request(1, 14, Intervention.Ring, VillageWorld.Bridge);
+        world.Request(1, 14, Intervention.Ring, VillageLayout.Mistbell.Bridge);
         AdvanceTo(world, 22);
         AdvanceTo(control, 22);
-        Require(world.Guardian.Equals(VillageWorld.Bridge) && world.Injury == 2 && world.Wetness == 3 &&
+        Require(world.Guardian.Equals(VillageLayout.Mistbell.Bridge) && world.Injury == 2 && world.Wetness == 3 &&
             world.LiftCapacity == 1, "staying in deep water reduces active lifting capacity");
         Require(control.Injury == 0 && control.LiftCapacity == 4, "same weather with a dry position leaves capacity intact");
         AdvanceTo(world, VillageWorld.Deadline);
-        Require(world.Injury == 0 && world.LiftCapacity == 4 && world.Guardian.Equals(VillageWorld.Tower),
+        Require(world.Injury == 0 && world.LiftCapacity == 4 && world.Guardian.Equals(VillageLayout.Mistbell.Tower),
             "two recovery periods at the tower restore capacity before the end");
 
         var tended = new VillageWorld(0, new BridgeObserver(seekCare: true));
         AdvanceTo(tended, 14);
-        tended.Request(1, 14, Intervention.Ring, VillageWorld.Bridge);
+        tended.Request(1, 14, Intervention.Ring, VillageLayout.Mistbell.Bridge);
         AdvanceTo(tended, VillageWorld.Deadline);
-        Require(tended.Injury == 0 && tended.Guardian.Equals(VillageWorld.Shelter) &&
+        Require(tended.Injury == 0 && tended.Guardian.Equals(VillageLayout.Mistbell.Shelter) &&
             tended.Events.Count(e => e.Text.Contains("Ivo tends Graywing")) == 2, "sheltered bellkeeper can treat injuries");
     }
 
@@ -335,7 +328,7 @@ internal static class Program
     }
 
     private static string Fingerprint(VillageWorld world) => string.Join("|",
-        new[] { $"{world.Seed}:{world.Tick}:{world.Phase}:{world.Stage}:{world.AlarmTick}:{world.Guardian}:" +
+        new[] { $"{world.Layout.Id}:{world.Seed}:{world.Tick}:{world.Phase}:{world.Stage}:{world.AlarmTick}:{world.Guardian}:" +
             $"{world.GuardianIntent}:{world.Carrying}:{world.Stamina}:{world.Wetness}:{world.Injury}:" +
             $"{world.MillStock}:{world.Grain}:{world.SpoiledGrain}:{world.Cue}:{world.Ending}:" +
             $"{world.BraceActive}:{world.BraceSpent}:{world.OrderPending}" }
@@ -351,6 +344,14 @@ internal static class Program
         Require(first.SequenceEqual(second), "same seed and orders replay exactly");
         Require(Run(4).Ending != Run(7).Ending, "different hydrology changes a physical outcome");
         Require(Fingerprint(Run(int.MinValue)) == Fingerprint(Run(int.MinValue)), "signed seeds are reproducible");
+        foreach (var layout in VillageLayout.All)
+        {
+            first.Clear();
+            second.Clear();
+            LayoutSurvey.Play(layout, 108, -1, -1, FloodPhase.Recession, out _, w => first.Add(Fingerprint(w)));
+            LayoutSurvey.Play(layout, 108, -1, -1, FloodPhase.Recession, out _, w => second.Add(Fingerprint(w)));
+            Require(first.SequenceEqual(second), $"layout and seed reproduce the full state for {layout.Id}");
+        }
     }
 
     private static void Endings()
@@ -370,17 +371,72 @@ internal static class Program
         Require(called.Events.Any(e => e.Text.Contains("Graywing lifts Fen")) &&
             receded.Events.Any(e => e.Text.Contains("Graywing lifts Mara")) &&
             !held.Events.Any(e => e.Text.Contains("Graywing lifts")), "bell changes the physical rescue, diversion lets residents walk");
-        Require(!held.Advance() && held.Request(9, held.Tick, Intervention.Ring, VillageWorld.Landing) ==
+        Require(!held.Advance() && held.Request(9, held.Tick, Intervention.Ring, VillageLayout.Mistbell.Landing) ==
             OrderResult.Finished, "terminal state won't advance");
+    }
+
+    private static void ForkwaterPaths()
+    {
+        var layout = VillageLayout.Forkwater;
+        var high = layout.Crossings[1];
+        var spill = layout.ReliefApproaches.Single();
+        var plain = new VillageWorld(4, layout);
+        var redirected = new VillageWorld(4, layout);
+        AdvanceTo(plain, 9);
+        AdvanceTo(redirected, 9);
+        Require(redirected.Request(1, 9, Intervention.Brace, VillageLayout.Mistbell.Sluice) == OrderResult.Illegal,
+            "a different map's gate is not a legal target");
+        Require(redirected.Request(1, 9, Intervention.Brace, layout.Sluice) == OrderResult.Queued, "actual map gate");
+        plain.Advance();
+        redirected.Advance();
+        Require(plain.Source == redirected.Source && plain.Depth(layout.Bridge) > 0 && plain.Depth(spill) == 0,
+            "first surge naturally leaves the high approach dry");
+        Require(redirected.Depth(layout.Bridge) == 0 && redirected.Depth(spill) > 0 &&
+            redirected.Depth(high) == 0, "diversion opens the low bridge but cuts access to the high deck");
+
+        var plainRoute = new HashSet<Cell>();
+        var redirectedRoute = new HashSet<Cell>();
+        var unassisted = LayoutSurvey.Play(layout, 4, -1, -1, null, out _, w => plainRoute.Add(w.Residents[0].Position));
+        var assisted = LayoutSurvey.Play(layout, 4, -1, 9, null, out _, w => redirectedRoute.Add(w.Residents[0].Position));
+        Require(plainRoute.Contains(high) && !plainRoute.Contains(layout.Bridge) &&
+            !unassisted.Events.Any(e => e.Text.Contains("Graywing lifts Mara")),
+            "Mara walks the second crossing while the low bridge is closed");
+        Require(redirectedRoute.Contains(high), "a resident already on the flooding approach can step off onto the dry deck");
+        int Arrival(VillageWorld world) => world.Events.Single(e => e.Text.Contains("Fen reaches shelter")).Tick;
+        Require(Arrival(unassisted) == 23 && Arrival(assisted) == 32 && assisted.BraceSpent,
+            "Fen departs on different observations and reaches shelter later with the board");
+        Require(unassisted.Ending == Ending.Victory && assisted.Ending == Ending.Victory,
+            "the alternative route is a complete solution");
+    }
+
+    private static void StonecutChoices()
+    {
+        var layout = VillageLayout.Stonecut;
+        var early = new VillageWorld(4, layout);
+        AdvanceTo(early, 9);
+        early.Request(1, 9, Intervention.Brace, layout.Sluice);
+        early.Advance();
+        Require(early.Diverted == 1 && early.Depth(layout.Bridge) == 1, "capacity is insufficient during the first surge");
+        AdvanceTo(early, VillageWorld.Deadline);
+
+        var late = LayoutSurvey.Play(layout, 4, -1, -1, FloodPhase.Recession, out int beat);
+        var warned = LayoutSurvey.Play(layout, 4, 3, -1, null, out _);
+        Require(early.Ending == Ending.Evacuated && late.Ending == Ending.Victory && beat == 22,
+            "a physically available dry window rewards a different time");
+        Require(late.Events.Any(e => e.Text.Contains("ford emerges")) &&
+            warned.Events.Count(e => e.Text.Contains("Graywing lifts")) == 2 && warned.Ending == Ending.Victory,
+            "settled alternatives include walking and two rescues");
+        var shortLull = LayoutSurvey.Play(layout, 7, -1, -1, FloodPhase.Recession, out _);
+        Require(shortLull.Ending == Ending.Evacuated, "reacting to recession can be too late for the next-beat order");
     }
 
     private static void Checkpoint()
     {
         string folder = Path.Combine(AppContext.BaseDirectory, "checkpoint-" + Guid.NewGuid().ToString("N"));
         string path = Path.Combine(folder, "watch.txt");
-        var world = new VillageWorld(0);
+        var world = new VillageWorld(0, VillageLayout.Stonecut);
         AdvanceTo(world, 16);
-        world.Request(90, world.Tick, Intervention.Brace, VillageWorld.Sluice);
+        world.Request(90, world.Tick, Intervention.Brace, world.Layout.Sluice);
         try
         {
             VillageCheckpoint.Save(path, world);
@@ -388,7 +444,7 @@ internal static class Program
             Require(Fingerprint(world) == Fingerprint(loaded) && loaded.OrderPending && !loaded.BraceSpent,
                 "paused pending order round-trips without side effects");
             Require(loaded.NextOrderId() != 90, "room for another unique player order");
-            Require(loaded.Request(90, 16, Intervention.Brace, VillageWorld.Sluice) == OrderResult.Duplicate,
+            Require(loaded.Request(90, 16, Intervention.Brace, world.Layout.Sluice) == OrderResult.Duplicate,
                 "duplicate still has the original revision on restore");
             var clock = new VillageClock(loaded);
             clock.Update(60);
@@ -400,7 +456,7 @@ internal static class Program
             VillageCheckpoint.Save(path, loaded);
             var twice = VillageCheckpoint.Load(path);
             Require(Directory.GetFiles(folder).Length == 1, "atomic replacement leaves one checkpoint");
-            Require(twice.Request(90, 16, Intervention.Brace, VillageWorld.Sluice) == OrderResult.Duplicate,
+            Require(twice.Request(90, 16, Intervention.Brace, world.Layout.Sluice) == OrderResult.Duplicate,
                 "accepted settled order is still a duplicate after another restore");
             AdvanceTo(twice, VillageWorld.Deadline);
             AdvanceTo(world, VillageWorld.Deadline);
@@ -414,6 +470,24 @@ internal static class Program
         }
     }
 
+    private static void MigrateCheckpoint()
+    {
+        const string legacy = "Vale Wardens Flood Watch 1\n7 9\n42 9 1 2 3\n";
+        var migrated = VillageCheckpoint.Read(new StringReader(legacy));
+        Require(migrated.Layout == VillageLayout.Mistbell && migrated.Tick == 9 && migrated.OrderPending,
+            "V1 means Mistbell with the old action and coordinates");
+        using var buffer = new StringWriter();
+        VillageCheckpoint.Write(buffer, migrated);
+        using var reader = new StringReader(buffer.ToString());
+        Require(reader.ReadLine() == "Vale Wardens Flood Watch 2" && reader.ReadLine() == "mistbell",
+            "a new write explicitly identifies the layout");
+        var v2 = VillageCheckpoint.Read(new StringReader(buffer.ToString()));
+        AdvanceTo(migrated, VillageWorld.Deadline);
+        AdvanceTo(v2, VillageWorld.Deadline);
+        Require(Fingerprint(migrated) == Fingerprint(v2) && migrated.Ending == Ending.Victory,
+            "both versions reproduce the historical seed-7 intervention");
+    }
+
     private static void BadCheckpoints()
     {
         foreach (string contents in new[]
@@ -421,7 +495,10 @@ internal static class Program
             "old\n0 0\n", "Vale Wardens Flood Watch 1\n0 999\n",
             "Vale Wardens Flood Watch 1\n0 9\n1 8 1 2 3\n1 9 1 2 3\n",
             "Vale Wardens Flood Watch 1\n0 9\n1 8 0 100 3\n",
-            "Vale Wardens Flood Watch 1\n0 0\n1 0 0 2 3\n2 0 1 2 3\n"
+            "Vale Wardens Flood Watch 1\n0 0\n1 0 0 2 3\n2 0 1 2 3\n",
+            "Vale Wardens Flood Watch 2\nunknown\n0 0\n",
+            "Vale Wardens Flood Watch 2\nstonecut\n0 0\n1 0 1 2 3\n",
+            "Vale Wardens Flood Watch 3\nmistbell\n0 0\n"
         })
         {
             try

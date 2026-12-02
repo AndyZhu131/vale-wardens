@@ -39,7 +39,10 @@ namespace ValeWardens
             int index = Array.IndexOf(args, "-valeSeed");
             int seed = index >= 0 && index + 1 < args.Length && int.TryParse(args[index + 1], out int found)
                 ? found : DefaultSeed;
-            UseWorld(new VillageWorld(seed));
+            int layoutArg = Array.IndexOf(args, "-valeLayout");
+            var layout = layoutArg >= 0 && layoutArg + 1 < args.Length ? VillageLayout.Find(args[layoutArg + 1]) : null;
+            if (layoutArg >= 0 && layout == null) Debug.LogWarning("Unknown -valeLayout. Using Mistbell Vale.");
+            UseWorld(new VillageWorld(seed, layout ?? VillageLayout.Mistbell));
         }
 
         private void Start()
@@ -47,11 +50,15 @@ namespace ValeWardens
             if (!Array.Exists(Environment.GetCommandLineArgs(), arg => arg == "-valeSmoke")) return;
             try
             {
-                RunSmoke(7, -1, -1, VillageWorld.Landing, Ending.Evacuated, 2, 2);
-                RunSmoke(4, 3, -1, VillageWorld.Landing, Ending.Victory, 3, 2);
-                RunSmoke(7, -1, 9, VillageWorld.Landing, Ending.Victory, 3, 2);
-                RunSmoke(7, 9, -1, new Cell(1, 1), Ending.Lost, 1, 0);
-                Debug.Log("VALE_SMOKE PASS: scene boot, four physical outcomes, checkpoint with pending order");
+                var mistbell = VillageLayout.Mistbell;
+                RunSmoke(mistbell, 7, -1, -1, mistbell.Landing, Ending.Evacuated, 2, 2);
+                RunSmoke(mistbell, 4, 3, -1, mistbell.Landing, Ending.Victory, 3, 2);
+                RunSmoke(mistbell, 7, -1, 9, mistbell.Landing, Ending.Victory, 3, 2);
+                RunSmoke(mistbell, 7, 9, -1, new Cell(1, 1), Ending.Lost, 1, 0);
+                RunSmoke(VillageLayout.Forkwater, 4, -1, -1, VillageLayout.Forkwater.Landing, Ending.Victory, 3, 2);
+                RunSmoke(VillageLayout.Stonecut, 4, -1, 9, VillageLayout.Stonecut.Landing, Ending.Evacuated, 2, 2);
+                RunSmoke(VillageLayout.Stonecut, 4, -1, 22, VillageLayout.Stonecut.Landing, Ending.Victory, 3, 2);
+                Debug.Log("VALE_SMOKE PASS: scene boot, physical outcomes, checkpoint with pending order");
                 Application.Quit(0);
             }
             catch (Exception error)
@@ -61,9 +68,10 @@ namespace ValeWardens
             }
         }
 
-        private void RunSmoke(int seed, int ring, int brace, Cell target, Ending expected, int expectedSafe, int expectedGrain)
+        private void RunSmoke(VillageLayout layout, int seed, int ring, int brace, Cell target,
+            Ending expected, int expectedSafe, int expectedGrain)
         {
-            UseWorld(new VillageWorld(seed));
+            UseWorld(new VillageWorld(seed, layout));
             aim = target;
             while (World.Ending == Ending.InProgress)
             {
@@ -83,13 +91,13 @@ namespace ValeWardens
             if (World.Ending != expected || World.SafeCount != expectedSafe || World.Grain != expectedGrain)
                 throw new InvalidOperationException($"Expected {expected}, {expectedSafe}, {expectedGrain}. " +
                     $"Got {World.Ending}, {World.SafeCount}, {World.Grain}.");
-            Debug.Log($"VALE_SMOKE {expected} tick={World.Tick} safe={World.SafeCount} grain={World.Grain}");
+            Debug.Log($"VALE_SMOKE {layout.Id} {expected} tick={World.Tick} safe={World.SafeCount} grain={World.Grain}");
         }
 
         private void UseWorld(VillageWorld world)
         {
             clock = new VillageClock(world);
-            aim = VillageWorld.Landing;
+            aim = World.Layout.Landing;
             checkpointNotice = null;
             feedback = "Actions settle on the next beat.";
             logOffset = 0;
@@ -139,7 +147,7 @@ namespace ValeWardens
         private void Send(Intervention kind)
         {
             checkpointNotice = null;
-            var target = kind == Intervention.Ring ? aim : VillageWorld.Sluice;
+            var target = kind == Intervention.Ring ? aim : World.Layout.Sluice;
             var result = World.Request(World.NextOrderId(), World.Tick, kind, target);
             feedback = result == OrderResult.Queued
                 ? (kind == Intervention.Ring ? "Bell queued. Advance one beat to ring." : "Board queued. Advance one beat to place it.")
@@ -197,8 +205,9 @@ namespace ValeWardens
                 case KeyCode.F: clock.ToggleSpeed(); break;
                 case KeyCode.R: Send(Intervention.Ring); break;
                 case KeyCode.B: Send(Intervention.Brace); break;
-                case KeyCode.Alpha1: aim = VillageWorld.Landing; break;
-                case KeyCode.Alpha2: aim = VillageWorld.Bridge; break;
+                case KeyCode.Alpha1: aim = World.Layout.Landing; break;
+                case KeyCode.Alpha2: aim = World.Layout.Bridge; break;
+                case KeyCode.M: NextLayout(); break;
                 default: return;
             }
             input.Use();
@@ -206,11 +215,14 @@ namespace ValeWardens
 
         private void Checkpoint(bool load)
         {
-            string path = Path.Combine(Application.persistentDataPath, "flood-watch.v1");
+            string path = Path.Combine(Application.persistentDataPath, "flood-watch.v2");
             try
             {
                 if (load)
+                {
+                    if (!File.Exists(path)) path = Path.Combine(Application.persistentDataPath, "flood-watch.v1");
                     UseWorld(VillageCheckpoint.Load(path));
+                }
                 else
                     VillageCheckpoint.Save(path, World);
                 checkpointNotice = load ? "Loaded the local watch. Time is held." : "Saved the current watch locally.";
@@ -224,11 +236,22 @@ namespace ValeWardens
             }
         }
 
+        private void NextLayout()
+        {
+            for (int index = 0; index < VillageLayout.All.Count; index++)
+            {
+                if (VillageLayout.All[index] != World.Layout) continue;
+                var next = VillageLayout.All[(index + 1) % VillageLayout.All.Count];
+                UseWorld(new VillageWorld(World.Seed, next));
+                return;
+            }
+        }
+
         private void DrawHeader()
         {
             Fill(new Rect(34, 24, 48, 3), Gold);
             Text(new Rect(34, 33, 420, 44), "Vale Wardens", title);
-            Text(new Rect(36, 81, 495, 23), "MISTBELL VALE  /  THE FLOOD WATCH", small);
+            Text(new Rect(36, 81, 495, 23), $"{World.Layout.Name.ToUpperInvariant()}  /  THE FLOOD WATCH", small);
             Text(new Rect(537, 30, 707, 27), "Bring all three villagers to the abbey with two sacks of grain.", label);
             Text(new Rect(537, 65, 707, 27), "Watch the river. Spend your one oak board when the crossing needs it.", small);
             Fill(new Rect(34, 112, 1210, 1), Border);
@@ -258,9 +281,9 @@ namespace ValeWardens
             for (int x = 0; x < VillageWorld.Width; x++)
                 DrawTile(new Cell(x, y));
 
-            if (World.BraceActive)
+            if (World.BraceActive && World.Layout.ReliefApproaches.Count == 0)
             {
-                var mouth = Center(VillageWorld.Sluice) + new Vector2(-5, 15);
+                var mouth = Center(World.Layout.Sluice) + new Vector2(-5, 15);
                 Line(mouth, mouth + new Vector2(-116, 7), 8, Water);
                 Line(mouth + new Vector2(-8, -1), mouth + new Vector2(-108, 5), 2, Foam);
             }
@@ -280,7 +303,7 @@ namespace ValeWardens
             {
                 Vector2 relative = Event.current.mousePosition - BoardOrigin;
                 var tile = new Cell((int)(relative.x / TileWidth), (int)(relative.y / TileHeight));
-                if (VillageWorld.Terrain(tile) != '#' && VillageWorld.Terrain(tile) != '~')
+                if (World.Terrain(tile) != '#' && World.Terrain(tile) != '~')
                     aim = tile;
                 Event.current.Use();
             }
@@ -290,10 +313,12 @@ namespace ValeWardens
         {
             var box = Tile(cell);
             var center = box.center;
-            char terrain = VillageWorld.Terrain(cell);
+            char terrain = World.Terrain(cell);
             int depth = World.Depth(cell);
             int pattern = (cell.X * 197 + cell.Y * 719) % 7;
+            bool crossing = terrain == 'B' || terrain == 'H' || terrain == 'F';
             Color grass = terrain == 'l' || terrain == 'M' || terrain == 'D' ? Tint(0x657254) : Tint(0x4F7156);
+            if (terrain == 'r') grass = Tint(0x557969);
             if (cell.Y < 3) grass = Tint(0x658460);
             if (terrain == '#') grass = Tint(0x314B44);
             Fill(box, terrain == '~' ? Water : Color.Lerp(grass, Panel, pattern * 0.035f));
@@ -302,19 +327,20 @@ namespace ValeWardens
                 Tree(center + new Vector2(-12, 3), 1.0f);
                 Tree(center + new Vector2(10, 6), 0.75f);
             }
-            else if (terrain != '~' && terrain != 'B')
+            else if (terrain != '~' && !crossing)
             {
                 Fill(new Rect(box.x + 2, box.y + 2, box.width - 4, 1), Tint(0xFFFFFF, .10f));
                 Line(center + new Vector2(-23, 13), center + new Vector2(-16, 8), 2, Tint(0xACBD7C, .35f));
                 Line(center + new Vector2(16, -14), center + new Vector2(21, -17), 2, Tint(0xACBD7C, .32f));
             }
 
-            if (terrain == 'B')
+            if (crossing)
             {
                 Fill(box, Water);
                 Fill(new Rect(center.x - 21, box.y, 42, box.height), Tint(0x3A3027));
                 for (int i = 0; i < 7; i++)
-                    Fill(new Rect(center.x - 18, box.y + 2 + i * 7, 36, 5), Tint(i % 2 == 0 ? 0xB48B59 : 0x9C754D));
+                    Fill(new Rect(center.x - 18, box.y + 2 + i * 7, 36, 5),
+                        terrain == 'B' ? Tint(i % 2 == 0 ? 0xB48B59 : 0x9C754D) : Tint(i % 2 == 0 ? 0x92948A : 0x777C73));
             }
             if (terrain == '~' || depth > 0)
             {
@@ -325,24 +351,24 @@ namespace ValeWardens
                     Fill(new Rect(box.x + 4 + trail, box.y + 9 + i * 16, i == 1 ? 13 : 8, 1.5f),
                         Tint(0x88D4D3, i == 1 ? .60f : .31f));
                 }
-                if (terrain == 'B') Text(new Rect(box.x + 7, box.y + 19, 52, 18), "CLOSED", logTick);
+                if (crossing) Text(new Rect(box.x + 7, box.y + 19, 52, 18), "CLOSED", logTick);
             }
         }
 
         private void DrawLandmarks()
         {
-            var tower = Center(VillageWorld.Tower);
+            var tower = Center(World.Layout.Tower);
             Building(tower, Tint(0xCCD0BE), Tint(0x526677), 23, 34);
             Line(tower + new Vector2(0, -40), tower + new Vector2(0, -50), 2, Gold);
             Tag(tower + new Vector2(-30, 22), "Bell tower");
 
-            var shelter = Center(VillageWorld.Shelter);
+            var shelter = Center(World.Layout.Shelter);
             Building(shelter, Tint(0xE1DABF), Tint(0x804D48), 36, 23);
             Line(shelter + new Vector2(20, -4), shelter + new Vector2(20, -39), 2, Gold);
             Line(shelter + new Vector2(20, -35), shelter + new Vector2(34, -35), 5, Gold);
             Tag(shelter + new Vector2(-29, 23), "Abbey");
 
-            var mill = Center(VillageWorld.Mill);
+            var mill = Center(World.Layout.Mill);
             Building(mill, Tint(0xCEAE7E), Tint(0x824F42), 33, 21);
             var wheel = mill + new Vector2(15, 9);
             Disc(wheel, 11, Tint(0x4E3F32));
@@ -355,18 +381,18 @@ namespace ValeWardens
             Disc(wheel, 3, Dark);
             Tag(mill + new Vector2(-29, 23), "Watermill");
 
-            var sluice = Center(VillageWorld.Sluice);
+            var sluice = Center(World.Layout.Sluice);
             Fill(new Rect(sluice.x - 16, sluice.y - 7, 32, 15), Tint(0x5E5544));
             Line(sluice + new Vector2(-21, -10), sluice + new Vector2(21, -10), 4, Gold);
             if (World.BraceActive) Line(sluice + new Vector2(-11, 3), sluice + new Vector2(11, -8), 7, Gold);
             if (!World.BraceSpent)
             {
-                var rack = Center(VillageWorld.PlankRack);
+                var rack = Center(World.Layout.PlankRack);
                 Line(rack + new Vector2(-10, 5), rack + new Vector2(11, -6), 6, Gold);
             }
             Tag(sluice + new Vector2(-22, 19), "Sluice");
 
-            var dock = Center(VillageWorld.Landing);
+            var dock = Center(World.Layout.Landing);
             for (int i = 0; i < 4; i++)
                 Fill(new Rect(dock.x - 13, dock.y - 11 + i * 5, 26, 3), Tint(0xB48758));
             Tag(dock + new Vector2(-24, 23), "Landing");
@@ -419,11 +445,11 @@ namespace ValeWardens
             bool canOrder = !World.OrderPending && World.Ending == Ending.InProgress;
             if (Control(new Rect(327, 664, 166, 43), "Ring here  [R]", canOrder)) Send(Intervention.Ring);
             if (Control(new Rect(501, 664, 182, 43), "Brace sluice  [B]", canOrder && !World.BraceSpent)) Send(Intervention.Brace);
-            if (Control(new Rect(711, 664, 103, 43), "Restart")) UseWorld(new VillageWorld(World.Seed));
+            if (Control(new Rect(711, 664, 103, 43), "Restart")) UseWorld(new VillageWorld(World.Seed, World.Layout));
             string receipt = checkpointNotice ?? (World.OrderPending ? feedback
                 : $"Aimed at {Place(aim)}. Unmilled stock: {World.MillStock}. Seed: {World.Seed}.");
             Text(new Rect(34, 721, 780, 23), receipt, label);
-            Text(new Rect(34, 750, 780, 23), "Space play/pause  ·  → step  ·  F speed  ·  Ctrl+S save  ·  Ctrl+L load", small);
+            Text(new Rect(34, 750, 780, 23), "Space play/pause  ·  → step  ·  F speed  ·  M next map  ·  Ctrl+S save  ·  Ctrl+L load", small);
         }
 
         private void DrawSidebar()
@@ -436,7 +462,8 @@ namespace ValeWardens
             Text(new Rect(x + 15, 155, 377, 31), status, card);
             Text(new Rect(x + 15, 191, 377, 22),
                 $"{World.SafeCount}/{World.Residents.Count} sheltered       {World.Grain}/{VillageWorld.GrainNeeded} grain in abbey", label);
-            Text(new Rect(x + 15, 221, 377, 22), $"River {World.Stage}/4  ·  Bridge {(World.Depth(VillageWorld.Bridge) == 0 ? "open" : "closed")}  ·  "
+            string primary = VillageLayout.CrossingName(World.Terrain(World.Layout.Bridge));
+            Text(new Rect(x + 15, 221, 377, 22), $"River {World.Stage}/4  ·  {primary} {(World.Depth(World.Layout.Bridge) == 0 ? "open" : "closed")}  ·  "
                 + (World.BraceActive ? "diverting" : World.BraceSpent ? "board spent" : "board ready"), small);
 
             Box(new Rect(x, 271, width, 121));
@@ -464,9 +491,10 @@ namespace ValeWardens
             if (Control(new Rect(x + 95, 650, 75, 25), "Later", logOffset > 0)) logOffset = Math.Max(0, logOffset - LogPage);
             if (Control(new Rect(x + 175, 650, 75, 25), "Latest", logOffset > 0)) logOffset = 0;
 
+            string relief = World.Layout.ReliefApproaches.Count > 0 ? " Two units flood the high causeway approach." : "";
             Text(new Rect(x, 691, width, 82),
-                "Watch the watermill fill its sacks before diverting. Ring at the landing to draw Graywing over. " +
-                "It carries a stranded villager one at a time.", logStyle);
+                $"The board diverts up to {World.Layout.DiversionCapacity} for {World.Layout.BraceDuration} beats." +
+                relief + " Ring the bell to draw Graywing to a tile.", logStyle);
         }
 
         private static string IntentText(GoalKind goal)
@@ -481,14 +509,14 @@ namespace ValeWardens
             }
         }
 
-        private static string Place(Cell cell)
+        private string Place(Cell cell)
         {
-            if (cell.Equals(VillageWorld.Landing)) return "the landing";
-            if (cell.Equals(VillageWorld.Bridge)) return "the low bridge";
-            if (cell.Equals(VillageWorld.Sluice)) return "the sluice";
-            if (cell.Equals(VillageWorld.Mill)) return "the watermill";
-            if (cell.Equals(VillageWorld.Tower)) return "the bell tower";
-            if (cell.Equals(VillageWorld.Shelter)) return "the abbey";
+            if (cell.Equals(World.Layout.Landing)) return "the landing";
+            if ("BFH".IndexOf(World.Terrain(cell)) >= 0) return $"the {VillageLayout.CrossingName(World.Terrain(cell))}";
+            if (cell.Equals(World.Layout.Sluice)) return "the sluice";
+            if (cell.Equals(World.Layout.Mill)) return "the watermill";
+            if (cell.Equals(World.Layout.Tower)) return "the bell tower";
+            if (cell.Equals(World.Layout.Shelter)) return "the abbey";
             return $"tile {cell}";
         }
 

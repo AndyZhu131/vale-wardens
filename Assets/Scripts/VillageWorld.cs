@@ -71,15 +71,20 @@ namespace ValeWardens
     public readonly struct GuardianView
     {
         public readonly Cell Position;
+        public readonly Cell Tower, Shelter, WatchPost;
         public readonly Cell? HeardAt, DistressAt;
         public readonly IReadOnlyList<SeenResident> Nearby;
         public readonly bool Carrying, FloodWarning;
         public readonly int Stamina, Wetness, Injury, LiftCapacity;
 
         public GuardianView(Cell position, Cell? heardAt, Cell? distressAt, IReadOnlyList<SeenResident> nearby,
-            bool carrying, bool floodWarning, int stamina, int wetness, int injury, int liftCapacity)
+            bool carrying, bool floodWarning, int stamina, int wetness, int injury, int liftCapacity,
+            Cell tower, Cell shelter, Cell watchPost)
         {
             Position = position;
+            Tower = tower;
+            Shelter = shelter;
+            WatchPost = watchPost;
             HeardAt = heardAt;
             DistressAt = distressAt;
             Nearby = nearby;
@@ -121,7 +126,7 @@ namespace ValeWardens
             if (view.Stamina <= 2)
                 return new GuardianGoal(GoalKind.Rest, view.Position);
             if (view.Carrying)
-                return new GuardianGoal(GoalKind.Deliver, VillageWorld.Shelter);
+                return new GuardianGoal(GoalKind.Deliver, view.Shelter);
             SeenResident? closest = null;
             foreach (var resident in view.Nearby)
                 if (resident.State == ResidentState.Stranded && resident.Weight <= view.LiftCapacity &&
@@ -131,45 +136,24 @@ namespace ValeWardens
             if (closest.HasValue)
                 return new GuardianGoal(GoalKind.Rescue, closest.Value.Position, closest.Value.Index);
             if (view.Injury > 0 &&
-                (view.Position.Equals(VillageWorld.Tower) || view.Position.Equals(VillageWorld.Shelter)))
+                (view.Position.Equals(view.Tower) || view.Position.Equals(view.Shelter)))
                 return new GuardianGoal(GoalKind.Rest, view.Position);
             if (view.Injury >= 2)
                 return new GuardianGoal(GoalKind.Rest,
-                    view.Position.Distance(VillageWorld.Shelter) < view.Position.Distance(VillageWorld.Tower)
-                        ? VillageWorld.Shelter : VillageWorld.Tower);
+                    view.Position.Distance(view.Shelter) < view.Position.Distance(view.Tower)
+                        ? view.Shelter : view.Tower);
             if (view.HeardAt.HasValue)
                 return new GuardianGoal(GoalKind.Investigate, view.HeardAt.Value);
             if (view.DistressAt.HasValue && !view.Position.Equals(view.DistressAt.Value))
                 return new GuardianGoal(GoalKind.Investigate, view.DistressAt.Value);
-            return new GuardianGoal(GoalKind.Watch, view.FloodWarning ? VillageWorld.NorthBank : VillageWorld.Tower);
+            return new GuardianGoal(GoalKind.Watch, view.FloodWarning ? view.WatchPost : view.Tower);
         }
     }
 
     public sealed class VillageWorld
     {
-        private static readonly string[] Ground =
-        {
-            "#############",
-            "#....T..S...#",
-            "#..#........#",
-            "#.V....l....#",
-            "~~~~~~~B~~~~~",
-            "#..M.lll....#",
-            "#..l...D....#",
-            "#...........#",
-            "#############"
-        };
-
         public const int Width = 13, Height = 9, Deadline = 34, GrainNeeded = 2;
-        public const int BraceDuration = 7, MaxStamina = 14;
-        public static readonly Cell Tower = new Cell(5, 1);
-        public static readonly Cell Shelter = new Cell(8, 1);
-        public static readonly Cell Bridge = new Cell(7, 4);
-        public static readonly Cell NorthBank = new Cell(7, 3);
-        public static readonly Cell Mill = new Cell(3, 5);
-        public static readonly Cell Landing = new Cell(7, 6);
-        public static readonly Cell Sluice = new Cell(2, 3);
-        public static readonly Cell PlankRack = new Cell(1, 3);
+        public const int MaxStamina = 14;
         private const int Sight = 2, Hearing = 9, DistressRange = 3, CueDuration = 9, ExposureLimit = 5;
         private const int PassengerWeight = 2, LiftEffort = 2;
         private static readonly GuardianRules DefaultPolicy = new GuardianRules();
@@ -207,6 +191,14 @@ namespace ValeWardens
         private readonly int firstSurge, recession, crest, runoff;
 
         public int Seed { get; }
+        public VillageLayout Layout { get; }
+        private Cell Tower => Layout.Tower;
+        private Cell Shelter => Layout.Shelter;
+        private Cell Bridge => Layout.Bridge;
+        private Cell NorthBank => Layout.NorthBank;
+        private Cell Mill => Layout.Mill;
+        private Cell Landing => Layout.Landing;
+        private Cell Sluice => Layout.Sluice;
         public int Tick { get; private set; }
         public int Source { get; private set; } = 1;
         public FloodPhase Phase { get; private set; }
@@ -222,7 +214,7 @@ namespace ValeWardens
         public int Grain { get; private set; }
         public int SafeCount { get; private set; }
         public Ending Ending { get; private set; }
-        public Cell Guardian { get; private set; } = Tower;
+        public Cell Guardian { get; private set; }
         public GoalKind GuardianIntent => previousGoal.Kind;
         public int Carrying => carrying;
         public int Stamina { get; private set; } = MaxStamina;
@@ -249,18 +241,25 @@ namespace ValeWardens
         }
 
         public VillageWorld(int seed, IGuardianPolicy policy = null)
+            : this(seed, VillageLayout.Mistbell, policy)
+        {
+        }
+
+        public VillageWorld(int seed, VillageLayout layout, IGuardianPolicy policy = null)
         {
             Seed = seed;
+            Layout = layout ?? throw new ArgumentNullException(nameof(layout));
+            Guardian = Tower;
             this.policy = policy ?? DefaultPolicy;
             uint variation = unchecked((uint)seed * 1664525u + 1013904223u) >> 16;
             firstSurge = 8 + (int)(variation % 3);
-            recession = firstSurge + 6;
+            recession = firstSurge + 6 + (int)((variation / 72) % (uint)Layout.SurgeLengthVariation);
             crest = recession + 1 + (int)((variation / 3) % 4);
             runoff = crest + 5 + (int)((variation / 12) % 3);
             MillStock = GrainNeeded + (int)((variation / 36) % 2);
             miller = new Resident("Mara", ResidentRole.Miller, Mill);
             ferrier = new Resident("Fen", ResidentRole.Ferrier, Landing);
-            bellkeeper = new Resident("Ivo", ResidentRole.Bellkeeper, new Cell(10, 2));
+            bellkeeper = new Resident("Ivo", ResidentRole.Bellkeeper, Layout.BellkeeperStart);
             residents = new[] { miller, ferrier, bellkeeper };
             Residents = Array.AsReadOnly(residents);
             Events = events.AsReadOnly();
@@ -268,18 +267,22 @@ namespace ValeWardens
             Record("The village wakes below the bell. High water is coming.", Tower);
         }
 
-        public static char Terrain(Cell cell) =>
-            cell.X >= 0 && cell.X < Width && cell.Y >= 0 && cell.Y < Height ? Ground[cell.Y][cell.X] : '#';
+        public char Terrain(Cell cell) => Layout.Terrain(cell);
 
-        public int Depth(Cell cell)
+        public int Depth(Cell cell) => Depth(cell, Stage, Diverted);
+
+        private int Depth(Cell cell, int stage, int diverted)
         {
             switch (Terrain(cell))
             {
-                case '~': return Stage;
+                case '~': return stage;
+                case 'H': return Math.Max(0, stage - 4);
+                case 'F': return Math.Max(0, stage - 1);
                 case 'B':
-                case 'D': return Math.Max(0, Stage - 2);
+                case 'D': return Math.Max(0, stage - 2);
                 case 'l':
-                case 'M': return Math.Max(0, Stage - 3);
+                case 'M': return Math.Max(0, stage - 3);
+                case 'r': return Math.Max(0, diverted - 1);
                 default: return 0;
             }
         }
@@ -332,7 +335,7 @@ namespace ValeWardens
             if (order.Kind == Intervention.Brace)
             {
                 BraceSpent = true;
-                braceUntil = Tick + BraceDuration;
+                braceUntil = Tick + Layout.BraceDuration;
                 Record("The god lifts the oak board from its rack and braces the sluice. The relief channel opens.",
                     Sluice);
                 return;
@@ -353,6 +356,7 @@ namespace ValeWardens
         private void Flow()
         {
             int before = Stage;
+            int priorDiverted = Diverted;
             var phase = Tick < 5 ? FloodPhase.LowWater : Tick < firstSurge ? FloodPhase.Rising :
                 Tick < recession ? FloodPhase.FirstSurge : Tick < crest ? FloodPhase.Recession :
                 Tick < runoff ? FloodPhase.Crest : FloodPhase.Runoff;
@@ -364,16 +368,24 @@ namespace ValeWardens
             Source = phase == FloodPhase.Crest ? 4 :
                 phase == FloodPhase.FirstSurge || phase == FloodPhase.Runoff ? 3 :
                 phase == FloodPhase.LowWater ? 1 : 2;
-            Stage = Math.Max(0, Source - (BraceActive ? 2 : 0));
+            Stage = Math.Max(0, Source - (BraceActive ? Layout.DiversionCapacity : 0));
             if (BraceSpent && Tick == braceUntil)
                 Record("The board washes free. The relief channel slows.", Sluice);
             if (Stage != before)
-            {
                 Record($"Main river {before} → {Stage} (inflow {Source}, diverted {Diverted}).", Bridge);
-                if ((before > 2) != (Stage > 2))
-                    Record(Stage > 2 ? "Water covers the low bridge. Foot passage closes."
-                        : "The bridge deck emerges. Foot passage opens.", Bridge);
-            }
+            foreach (var crossing in Layout.Crossings)
+                if ((Depth(crossing, before, priorDiverted) > 0) != (Depth(crossing) > 0))
+                {
+                    char terrain = Terrain(crossing);
+                    string name = VillageLayout.CrossingName(terrain);
+                    Record(Depth(crossing) > 0 ? $"Water covers the {name}. Foot passage closes."
+                        : terrain == 'B' ? "The bridge deck emerges. Foot passage opens."
+                        : $"The {name} emerges. Foot passage opens.", crossing);
+                }
+            foreach (var approach in Layout.ReliefApproaches)
+                if (Depth(approach, before, priorDiverted) != Depth(approach))
+                    Record(Depth(approach) > 0 ? "Diverted water covers the high causeway approach."
+                        : "The high causeway approach drains.", approach);
             if (Depth(Mill) > 0 && MillStock > 0)
             {
                 SpoiledGrain += MillStock;
@@ -458,8 +470,23 @@ namespace ValeWardens
             }
             if (resident.State == ResidentState.Stranded) return;
 
-            var bank = new Cell(Bridge.X, resident.Position.Y > Bridge.Y ? Bridge.Y + 1 : Bridge.Y - 1);
-            Cell? approach = NextStep(resident.Position, bank, cell => Depth(cell) == 0);
+            var bank = Bridge;
+            Cell? approach = null;
+            int shortest = int.MaxValue;
+            foreach (var crossing in Layout.Crossings)
+            {
+                var access = new Cell(crossing.X, resident.Position.Y > crossing.Y ? crossing.Y + 1 : crossing.Y - 1);
+                if (access.Equals(resident.Position))
+                {
+                    approach = null;
+                    break;
+                }
+                var step = NextStep(resident.Position, access, cell => Depth(cell) == 0, out int distance);
+                if (distance >= shortest) continue;
+                shortest = distance;
+                approach = step;
+                bank = access;
+            }
             if (approach.HasValue)
             {
                 resident.Position = approach.Value;
@@ -485,7 +512,7 @@ namespace ValeWardens
                     distress = resident.Position;
             }
             return new GuardianView(Guardian, cue, distress, nearby.AsReadOnly(), carrying >= 0, warningHeard,
-                Stamina, Wetness, Injury, LiftCapacity);
+                Stamina, Wetness, Injury, LiftCapacity, Tower, Shelter, NorthBank);
         }
 
         private void ActGuardian()
@@ -599,7 +626,7 @@ namespace ValeWardens
                 : "Graywing recovers from an injury while resting at the tower.", Guardian);
         }
 
-        private static bool ValidGoal(GuardianView view, GuardianGoal goal)
+        private bool ValidGoal(GuardianView view, GuardianGoal goal)
         {
             if (goal.Kind == GoalKind.Rest)
                 return goal.Target.Equals(view.Position) || (!view.Carrying &&
@@ -652,26 +679,33 @@ namespace ValeWardens
                 $"Graywing injuries: {Injury}.", Shelter);
         }
 
-        private static bool Grounded(Cell cell) => Terrain(cell) != '#' && Terrain(cell) != '~';
+        private bool Grounded(Cell cell) => Terrain(cell) != '#' && Terrain(cell) != '~';
 
-        private static Cell? NextStep(Cell start, Cell target, Func<Cell, bool> enter)
+        private Cell? NextStep(Cell start, Cell target, Func<Cell, bool> enter) => NextStep(start, target, enter, out _);
+
+        private Cell? NextStep(Cell start, Cell target, Func<Cell, bool> enter, out int distance)
         {
+            distance = int.MaxValue;
             if (start.Equals(target)) return null;
             var first = new Cell?[Width, Height];
-            var queue = new Queue<Cell>();
+            var queue = new Queue<(Cell Point, int Steps)>();
             first[start.X, start.Y] = start;
-            queue.Enqueue(start);
+            queue.Enqueue((start, 0));
             while (queue.Count > 0)
             {
-                var point = queue.Dequeue();
+                var (point, steps) = queue.Dequeue();
                 foreach (var offset in Neighbors)
                 {
                     var next = new Cell(point.X + offset.X, point.Y + offset.Y);
                     if (!Grounded(next) || first[next.X, next.Y].HasValue || !enter(next)) continue;
                     var initial = point.Equals(start) ? next : first[point.X, point.Y].Value;
-                    if (next.Equals(target)) return initial;
+                    if (next.Equals(target))
+                    {
+                        distance = steps + 1;
+                        return initial;
+                    }
                     first[next.X, next.Y] = initial;
-                    queue.Enqueue(next);
+                    queue.Enqueue((next, steps + 1));
                 }
             }
             return null;

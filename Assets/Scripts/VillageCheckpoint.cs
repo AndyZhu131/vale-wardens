@@ -6,7 +6,8 @@ namespace ValeWardens
 {
     public static class VillageCheckpoint
     {
-        private const string Format = "Vale Wardens Flood Watch 1";
+        private const string LegacyFormat = "Vale Wardens Flood Watch 1";
+        private const string Format = "Vale Wardens Flood Watch 2";
         private const int MaxBytes = 8192;
 
         public static void Save(string path, VillageWorld world)
@@ -51,6 +52,7 @@ namespace ValeWardens
             if (!world.CanCheckpoint)
                 throw new InvalidOperationException("Only the replayable guardian rules can be saved.");
             writer.WriteLine(Format);
+            writer.WriteLine(world.Layout.Id);
             writer.WriteLine(FormattableString.Invariant($"{world.Seed} {world.Tick}"));
             foreach (var order in world.AcceptedOrders())
                 writer.WriteLine(FormattableString.Invariant(
@@ -59,12 +61,19 @@ namespace ValeWardens
 
         internal static VillageWorld Read(TextReader reader)
         {
-            if (reader.ReadLine() != Format) throw new InvalidDataException("Unsupported Flood Watch checkpoint.");
+            string version = reader.ReadLine();
+            VillageLayout layout;
+            if (version == LegacyFormat)
+                layout = VillageLayout.Mistbell;
+            else if (version == Format)
+                layout = VillageLayout.Find(reader.ReadLine()) ?? throw new InvalidDataException("Unknown checkpoint layout.");
+            else
+                throw new InvalidDataException("Unsupported Flood Watch checkpoint.");
             int[] header = Parse(reader.ReadLine(), 2);
             int end = header[1];
             if (end < 0 || end > VillageWorld.Deadline) throw new InvalidDataException("Invalid checkpoint beat.");
 
-            var world = new VillageWorld(header[0]);
+            var world = new VillageWorld(header[0], layout);
             string line = reader.ReadLine();
             for (int revision = 0; revision <= end; revision++)
             {

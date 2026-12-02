@@ -7,5 +7,6 @@
   <ItemGroup>
     <Compile Include="../Assets/Scripts/VillageWorld.cs" Link="VillageWorld.cs" />
     <Compile Include="../Assets/Scripts/VillageCheckpoint.cs" Link="VillageCheckpoint.cs" />
+    <Compile Include="../Assets/Scripts/VillageLayout.cs" Link="VillageLayout.cs" />
   </ItemGroup>
 </Project>
