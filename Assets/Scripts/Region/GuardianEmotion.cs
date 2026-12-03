@@ -72,7 +72,7 @@ namespace ValeWardens.Region
             Appraisal = appraisal;
         }
 
-        internal bool IsValid => AfterBeat >= 1 && AfterBeat <= RegionVillage.Deadline && SourceEvent > 0 &&
+        internal bool IsValid => AfterBeat >= 1 && AfterBeat <= RegionVillage.SeasonDeadline && SourceEvent > 0 &&
             (Appraisal == CareAppraisal.MoreConcern || Appraisal == CareAppraisal.LessConcern);
     }
 

@@ -6,12 +6,13 @@ namespace ValeWardens.Region
     public enum Place { Village, Farm, Forest, Den }
     public enum Priority { Balanced, Food, Fuel }
     public enum Material { Food, Wood }
-    public enum OrderKind { Priority, RequestVisit }
+    public enum OrderKind { Priority, RequestVisit, Build }
     public enum ActionKind { Wait, Rest, Travel, Lift, Screen }
     public enum EventKind
     {
         Dawn, Order, WorkChoice, Pack, Depart, Arrive, Harvest, Deliver, Injury, Recovery, Lift, Rescue,
-        Assist, Follow, Screen, Shield, Dinner, Cold, Death, Finish
+        Assist, Follow, Screen, Shield, Dinner, Cold, Death, Finish,
+        ProjectStarted, ProjectWork, ProjectFinished, Spoilage
     }
 
     [Flags]

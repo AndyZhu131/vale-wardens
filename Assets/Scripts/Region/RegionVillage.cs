@@ -7,11 +7,15 @@ namespace ValeWardens.Region
     public sealed class RegionVillage
     {
         public const int Days = 5, BeatsPerDay = 12, Deadline = Days * BeatsPerDay;
+        public const int SeasonDays = 12, SeasonDeadline = SeasonDays * BeatsPerDay;
+        public const int ReadinessDay = 4, FirstColdEnd = 6, FinalColdStart = 10;
+        public const int FoodReserveTarget = 3, HeatReserveTarget = 4;
         public const int InitialFood = 2, InitialWood = 1, Capacity = 2, LiftLimit = 4, MaxStamina = 8;
-        private const int RelationshipLimit = 3;
+        private const int RelationshipLimit = 3, BuilderIndex = 2;
         private readonly Worker[] workers = { new Worker("Mara"), new Worker("Fen"), new Worker("Ivo") };
         private readonly List<RegionEvent> events = new List<RegionEvent>();
         private readonly List<EmotionChange> emotionChanges = new List<EmotionChange>();
+        private readonly List<VillageDusk> dusks = new List<VillageDusk>();
         private readonly HashSet<int> appraisedEvents = new HashSet<int>();
         private readonly IRegionGuardianPolicy policy;
         private readonly RelationshipUse use;
@@ -21,14 +25,19 @@ namespace ValeWardens.Region
         private int familiarDeparture = -1;
         private int farmSupply, forageSupply, woodSupply;
         private bool gusts, cold;
+        private int projectStartEvent, lastWorkDay, workToday;
 
         public RegionVillage(int seed) : this(seed, null, RelationshipUse.Both) { }
 
         public RegionVillage(int seed, EmotionWeights weights) : this(seed, null, RelationshipUse.Both, weights) { }
 
+        public RegionVillage(int seed, RegionScenario scenario) : this(seed, null, RelationshipUse.Both, scenario: scenario) { }
+
         internal RegionVillage(int seed, IRegionGuardianPolicy policy, RelationshipUse use = RelationshipUse.Both,
-            EmotionWeights? weights = null)
+            EmotionWeights? weights = null, RegionScenario scenario = RegionScenario.Watch)
         {
+            EndBeat = DeadlineFor(scenario);
+            Scenario = scenario;
             Seed = seed;
             this.policy = policy ?? new RegionGuardianRules();
             this.use = use;
@@ -37,9 +46,12 @@ namespace ValeWardens.Region
             Workers = Array.AsReadOnly(workers);
             Events = events.AsReadOnly();
             EmotionChanges = emotionChanges.AsReadOnly();
+            Dusks = dusks.AsReadOnly();
         }
 
         public int Seed { get; }
+        public RegionScenario Scenario { get; }
+        public int EndBeat { get; }
         public int Beat { get; private set; }
         public int Day => Beat == 0 ? 1 : (Beat - 1) / BeatsPerDay + 1;
         public Priority Priority { get; private set; }
@@ -61,8 +73,41 @@ namespace ValeWardens.Region
         public int UnfedMeals { get; private set; }
         public int Injuries { get; private set; }
         public int Survivors { get; private set; } = 3;
-        public bool Complete => Beat == Deadline;
-        public bool Stable => Complete && Survivors == workers.Length && Food >= workers.Length;
+        public IReadOnlyList<VillageDusk> Dusks { get; }
+        public VillageProject? ActiveProject { get; private set; }
+        public int ProjectWork { get; private set; }
+        public bool GranaryBuilt { get; private set; }
+        public bool HearthBuilt { get; private set; }
+        public int InvestedFood { get; private set; }
+        public int InvestedWood { get; private set; }
+        public int SpoiledFood { get; private set; }
+        public int ColdExposures { get; private set; }
+        public int FinalWarmEvenings { get; private set; }
+        public bool BankedHeat { get; private set; }
+        public int FoodStorage => GranaryBuilt ? 10 : 5;
+        public int HeatReserve => Wood * (HearthBuilt ? 2 : 1) + (BankedHeat ? 1 : 0);
+        public bool Complete => Beat == EndBeat;
+        public bool Stable => Complete && (Scenario == RegionScenario.Season
+            ? Dusks[SeasonDays - 1].Ready && (GranaryBuilt || HearthBuilt) &&
+                FinalWarmEvenings == SeasonDays - FinalColdStart + 1
+            : Survivors == workers.Length && Food >= workers.Length);
+
+        internal static int DeadlineFor(RegionScenario scenario)
+        {
+            switch (scenario)
+            {
+                case RegionScenario.Watch: return Deadline;
+                case RegionScenario.Season: return SeasonDeadline;
+                default: throw new ArgumentOutOfRangeException(nameof(scenario));
+            }
+        }
+
+        public bool ColdOn(int day)
+        {
+            if (day < 1 || day > EndBeat / BeatsPerDay) throw new ArgumentOutOfRangeException(nameof(day));
+            return Draw(day, 0, 5) == 0 || (Scenario == RegionScenario.Season &&
+                (day == ReadinessDay + 1 || day == FirstColdEnd || day >= FinalColdStart));
+        }
 
         public static int TravelTime(Place origin, Place target)
         {
@@ -77,18 +122,40 @@ namespace ValeWardens.Region
             }
         }
 
-        public bool Queue(RegionOrder order)
+        public bool Queue(RegionOrder order) => Queue(order, out _);
+
+        public bool Queue(RegionOrder order, out string rejection)
         {
-            if (Complete || pending.HasValue || order.Beat != Beat) return false;
-            bool priority = order.Kind == OrderKind.Priority && order.Value >= 0 && order.Value <= (int)Priority.Fuel;
-            bool visit = order.Kind == OrderKind.RequestVisit && order.Value > (int)Place.Village &&
-                order.Value <= (int)Place.Den && lastRequestDay != Beat / BeatsPerDay + 1;
-            if (priority || visit)
+            rejection = OrderRejection(order);
+            if (rejection != null) return false;
+            pending = order;
+            return true;
+        }
+
+        private string OrderRejection(RegionOrder order)
+        {
+            if (Complete) return "The watch has ended.";
+            if (order.Beat != Beat) return "The order must use the current decision beat.";
+            if (pending.HasValue) return "An order is already queued for this beat.";
+            switch (order.Kind)
             {
-                pending = order;
-                return true;
+                case OrderKind.Priority:
+                    return order.Value >= 0 && order.Value <= (int)Priority.Fuel ? null : "Unknown village priority.";
+                case OrderKind.RequestVisit:
+                    if (order.Value <= (int)Place.Village || order.Value > (int)Place.Den) return "Choose Farm, Forest or Den.";
+                    return lastRequestDay == Beat / BeatsPerDay + 1 ? "Today's visit request has already been posted." : null;
+                case OrderKind.Build:
+                    if (Scenario != RegionScenario.Season) return "Construction requires the village season.";
+                    if (order.Value < (int)VillageProject.Granary || order.Value > (int)VillageProject.Hearth)
+                        return "Unknown village project.";
+                    var project = (VillageProject)order.Value;
+                    if (project == VillageProject.Granary ? GranaryBuilt : HearthBuilt) return $"{project} is already built.";
+                    if (ActiveProject.HasValue) return $"{ActiveProject} is already underway.";
+                    var plan = ProjectPlan.For(project);
+                    return Food >= plan.Food && Wood >= plan.Wood
+                        ? null : $"{project} requires {plan.Food} stored food and {plan.Wood} stored wood.";
+                default: return "Unknown region order.";
             }
-            return false;
         }
 
         public bool Advance()
@@ -109,7 +176,8 @@ namespace ValeWardens.Region
             if (!guardianBusy) ActGuardian();
             if (Beat % BeatsPerDay == 0) Supper();
             if (Complete)
-                Record(EventKind.Finish, $"Five days settled: {Survivors} alive, {Food} food and {Wood} wood in store.");
+                Record(EventKind.Finish, $"{(Scenario == RegionScenario.Season ? "Twelve" : "Five")} days settled: " +
+                    $"{Survivors} alive, {Food} food and {Wood} wood in store.");
             return true;
         }
 
@@ -117,10 +185,10 @@ namespace ValeWardens.Region
         {
             int weather = Draw(Day, 0, 5);
             gusts = weather <= 1;
-            cold = weather == 0;
+            cold = ColdOn(Day);
             farmSupply = weather == 2 ? 3 : 5;
             forageSupply = 5 + Draw(Day, 1, 3);
-            woodSupply = 5;
+            woodSupply = Scenario == RegionScenario.Season ? 3 : 5;
             Record(EventKind.Dawn, $"Day {Day}: {(gusts ? "gusty" : "calm")} woods, {(cold ? "cold" : "mild")} evening.");
         }
 
@@ -145,12 +213,25 @@ namespace ValeWardens.Region
                 Priority = (Priority)order.Value;
                 Record(EventKind.Order, $"The player posts {Priority} as the village priority.");
             }
-            else
+            else if (order.Kind == OrderKind.RequestVisit)
             {
                 request = (Place)order.Value;
                 requestUntil = Beat + 5;
                 lastRequestDay = Day;
                 requestEvidence = Record(EventKind.Order, $"The player posts a request for Graywing to visit {request} at the village.");
+            }
+            else
+            {
+                var project = (VillageProject)order.Value;
+                var plan = ProjectPlan.For(project);
+                Food -= plan.Food;
+                Wood -= plan.Wood;
+                InvestedFood += plan.Food;
+                InvestedWood += plan.Wood;
+                ActiveProject = project;
+                ProjectWork = 0;
+                projectStartEvent = Record(EventKind.ProjectStarted,
+                    $"The village commits {plan.Food} stored food and {plan.Wood} stored wood to {project}; {plan.Work} work beats needed.");
             }
         }
 
@@ -200,14 +281,25 @@ namespace ValeWardens.Region
                 if (TryAssist(index)) return;
                 int untilSupper = Day * BeatsPerDay - Beat;
                 if (untilSupper <= 2) return;
-                bool needsFood = Food < workers.Length + (Priority == Priority.Food ? 3 : 0);
-                bool needWood = Wood == 0 && Priority == Priority.Fuel;
+                if (Scenario == RegionScenario.Season && index == BuilderIndex && TryBuild(worker, untilSupper)) return;
+                int foodTarget = workers.Length;
+                if (Priority == Priority.Food)
+                    foodTarget += Scenario == RegionScenario.Season ? FoodStorage : 3;
+                bool needsFood = Food < foodTarget;
+                bool needWood = Priority == Priority.Fuel && (Scenario == RegionScenario.Season
+                    ? HeatReserve < HeatReserveTarget && (Food >= Survivors || (HeatReserve < 2 && index != 0))
+                    : Wood == 0);
                 bool takeFood = !needWood && (needsFood || index == 0);
-                worker.WorkSite = takeFood && index != 1 ? Place.Farm : Place.Forest;
+                Place workSite = takeFood && index != 1 ? Place.Farm : Place.Forest;
+                int trip = TravelTime(Place.Village, workSite);
+                if (Scenario == RegionScenario.Season && cold && untilSupper < 2 * trip + 2 &&
+                    (takeFood ? Food >= Survivors : HeatReserve >= 2))
+                    return;
+                worker.WorkSite = workSite;
                 worker.Job = takeFood ? Material.Food : Material.Wood;
                 worker.WorkEvidence = Record(EventKind.WorkChoice,
                     $"{worker.Name} chooses {worker.Job} at {worker.WorkSite}; saw store food {Food}, wood {Wood}, priority {Priority}.");
-                if (Food > 0 && untilSupper <= 2 * TravelTime(Place.Village, worker.WorkSite.Value) + 3)
+                if (Food > 0 && untilSupper <= 2 * trip + 3)
                 {
                     Food--;
                     worker.PackedMeal = true;
@@ -245,6 +337,35 @@ namespace ValeWardens.Region
                 worker.WorkEvidence);
             if (worker.Travel.Site == Place.Forest && Draw(Beat, index + 2, gusts ? 4 : 12) == 0)
                 ForestHazard(index, work);
+        }
+
+        private bool TryBuild(Worker worker, int untilSupper)
+        {
+            if (!ActiveProject.HasValue || untilSupper < 6 || Food < Survivors ||
+                (lastWorkDay == Day && workToday >= 2)) return false;
+            if (lastWorkDay != Day)
+            {
+                lastWorkDay = Day;
+                workToday = 0;
+            }
+            workToday++;
+            var project = ActiveProject.Value;
+            var plan = ProjectPlan.For(project);
+            ProjectWork++;
+            int work = Record(EventKind.ProjectWork,
+                $"{worker.Name} works on {project} at Village ({ProjectWork}/{plan.Work}) instead of taking a supply trip.", projectStartEvent);
+            if (ProjectWork == plan.Work)
+            {
+                if (project == VillageProject.Granary) GranaryBuilt = true;
+                else HearthBuilt = true;
+                ActiveProject = null;
+                ProjectWork = 0;
+                string effect = project == VillageProject.Granary
+                    ? $"It protects up to {FoodStorage} stored food at supper."
+                    : "Each wood now provides two heat units, with surplus banked for the next evening.";
+                Record(EventKind.ProjectFinished, $"{project} is ready. {effect}", work);
+            }
+            return true;
         }
 
         private int Available(Place site, Material material) => site == Place.Farm ? farmSupply :
@@ -419,8 +540,18 @@ namespace ValeWardens.Region
 
         private void Supper()
         {
-            bool heated = Wood > 0;
-            if (heated) { Wood--; Burned++; }
+            int heatNeeded = Scenario == RegionScenario.Season && cold ? 2 : 1;
+            bool heated = HeatReserve >= heatNeeded;
+            if (heated)
+            {
+                int heatPerWood = HearthBuilt ? 2 : 1;
+                int toSupply = heatNeeded - (BankedHeat ? 1 : 0);
+                int used = (toSupply + heatPerWood - 1) / heatPerWood;
+                Wood -= used;
+                Burned += used;
+                BankedHeat = used * heatPerWood > toSupply;
+            }
+            int missedBefore = UnfedMeals, exposedBefore = ColdExposures;
             foreach (var worker in workers)
             {
                 if (!worker.Alive) continue;
@@ -448,8 +579,22 @@ namespace ValeWardens.Region
                 if (worker.Alive && cold && (!home || !heated))
                 {
                     worker.ColdUntil = Beat + 3;
+                    ColdExposures++;
                     Record(EventKind.Cold, $"{worker.Name} loses the first two beats of work to cold exposure.");
                 }
+            }
+            if (Scenario == RegionScenario.Season)
+            {
+                if (Day >= FinalColdStart && heated) FinalWarmEvenings++;
+                if (Food > FoodStorage)
+                {
+                    int spoiled = Food - FoodStorage;
+                    SpoiledFood += spoiled;
+                    Food -= spoiled;
+                    Record(EventKind.Spoilage, $"{spoiled} unprotected stored food spoils overnight.");
+                }
+                dusks.Add(new VillageDusk(Day, Food, Wood, Survivors, UnfedMeals - missedBefore,
+                    ColdExposures - exposedBefore, HeatReserve, cold, heated));
             }
             Record(EventKind.Dinner, $"Day {Day} ends: {Food} food and {Wood} wood stored, {(heated ? "hearth lit" : "hearth cold")}.");
         }

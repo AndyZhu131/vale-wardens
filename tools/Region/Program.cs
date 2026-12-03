@@ -11,7 +11,9 @@ internal static class Program
     {
         if (args.Length == 0 || args[0] == "--help")
         {
-            Console.WriteLine("run [--seed N] [--priority Balanced|Food|Fuel] [--change BEAT:PRIORITY] [--visit BEAT:PLACE] [--trace] [--record FILE]");
+            Console.WriteLine("play [--seed N] [--record FILE] [--emotion [--model FILE]]");
+            Console.WriteLine("run [--seed N] [--priority Balanced|Food|Fuel] [--change BEAT:PRIORITY] [--visit BEAT:PLACE]");
+            Console.WriteLine("    [--season [--build BEAT:Granary|Hearth] [--until BEAT]] [--trace] [--record FILE]");
             Console.WriteLine("    [--emotion [--model FILE] [--feedback AFTER:EVENT:MoreConcern|LessConcern]]");
             Console.WriteLine("replay FILE [--trace]");
             return 0;
@@ -27,15 +29,25 @@ internal static class Program
                 replay = RegionReplay.Read(input);
                 trace = args.Length == 3;
             }
-            else if (args[0] == "run")
+            else if (args[0] == "run" || args[0] == "play")
             {
+                bool interactive = args[0] == "play";
+                bool season = interactive;
                 int seed = 4;
+                int? through = null;
                 var orders = new List<RegionOrder>();
                 var feedback = new List<EmotionFeedback>();
                 bool useEmotion = false;
                 for (int i = 1; i < args.Length; i++)
                 {
                     string item = args[i];
+                    if (interactive && item != "--seed" && item != "--record" && item != "--emotion" && item != "--model")
+                        throw new ArgumentException($"Use {item} with run, or enter commands after starting play.");
+                    if (item == "--season")
+                    {
+                        season = true;
+                        continue;
+                    }
                     if (item == "--trace")
                     {
                         trace = true;
@@ -58,12 +70,17 @@ internal static class Program
                             break;
                         case "--change":
                         case "--visit":
+                        case "--build":
                             var pieces = value.Split(':');
                             if (pieces.Length != 2) throw new ArgumentException($"Use {item} BEAT:VALUE.");
-                            bool change = item == "--change";
-                            orders.Add(new RegionOrder(Number(pieces[0]), change ? OrderKind.Priority : OrderKind.RequestVisit,
-                                change ? (int)Named<Priority>(pieces[1]) : (int)Named<Place>(pieces[1])));
+                            orders.Add(item switch
+                            {
+                                "--change" => new RegionOrder(Number(pieces[0]), OrderKind.Priority, (int)Named<Priority>(pieces[1])),
+                                "--visit" => new RegionOrder(Number(pieces[0]), OrderKind.RequestVisit, (int)Named<Place>(pieces[1])),
+                                _ => new RegionOrder(Number(pieces[0]), OrderKind.Build, (int)Named<VillageProject>(pieces[1]))
+                            });
                             break;
+                        case "--until": through = Number(value); break;
                         case "--record": recordPath = value; break;
                         case "--model":
                             if (modelPath != null) throw new ArgumentException("Choose one emotion model file.");
@@ -85,20 +102,34 @@ internal static class Program
                     using var model = File.OpenText(modelPath);
                     weights = EmotionWeights.Read(model);
                 }
-                replay = new RegionReplay(seed, orders,
-                    useEmotion ? new RegionEmotion(weights, feedback) : null);
+                if (!season && (through.HasValue || orders.Any(order => order.Kind == OrderKind.Build)))
+                    throw new ArgumentException("--build and --until require --season.");
+                var emotion = useEmotion ? new RegionEmotion(weights, feedback) : null;
+                if (interactive)
+                {
+                    if (recordPath != null && File.Exists(recordPath))
+                        throw new IOException("Choose a new recording path.");
+                    replay = SeasonConsole.Play(seed, emotion);
+                    Save(recordPath, replay);
+                    return 0;
+                }
+                replay = new RegionReplay(seed, orders, emotion, season ? RegionScenario.Season : RegionScenario.Watch, through);
             }
-            else throw new ArgumentException("Use run or replay. See --help.");
+            else throw new ArgumentException("Use play, run or replay. See --help.");
 
             var world = replay.Play();
-            if (recordPath != null)
+            Save(recordPath, replay);
+            if (world.Scenario == RegionScenario.Season)
             {
-                using var output = new StreamWriter(new FileStream(recordPath, FileMode.CreateNew));
-                replay.Write(output);
+                SeasonConsole.Status(world);
+                SeasonConsole.Ledger(world);
             }
-            Console.WriteLine($"Seed {world.Seed}, {world.Day} days, priority {world.Priority}: " +
-                $"{(world.Stable ? "stable" : "strained")}, {world.Survivors}/3 alive, {world.Food} food, {world.Wood} wood, " +
-                $"{world.UnfedMeals} missed meals, {world.Injuries} injuries.");
+            else
+            {
+                Console.WriteLine($"Seed {world.Seed}, {world.Day} days, priority {world.Priority}: " +
+                    $"{(world.Stable ? "stable" : "strained")}, {world.Survivors}/3 alive, {world.Food} food, {world.Wood} wood, " +
+                    $"{world.UnfedMeals} missed meals, {world.Injuries} injuries.");
+            }
             Console.WriteLine($"{world.Events.Count(e => e.Kind == EventKind.Rescue)} rescues, " +
                 $"{world.Events.Count(e => e.Kind == EventKind.Assist)} reciprocal assists, " +
                 $"{world.Events.Count(e => e.Kind == EventKind.Shield)} injuries averted by shielding.");
@@ -113,7 +144,7 @@ internal static class Program
             }
             if (trace)
                 foreach (var e in world.Events)
-                    Console.WriteLine($"#{e.Id} beat={e.Beat} {e.Kind} {e.Text}{(e.Evidence == 0 ? "" : $" [evidence #{e.Evidence}]")}");
+                    PrintEvent(e);
             return 0;
         }
         catch (Exception error) when (error is ArgumentException || error is IOException || error is InvalidDataException ||
@@ -124,10 +155,20 @@ internal static class Program
         }
     }
 
-    private static int Number(string value) => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture,
+    private static void Save(string path, RegionReplay replay)
+    {
+        if (path == null) return;
+        using var output = new StreamWriter(new FileStream(path, FileMode.CreateNew));
+        replay.Write(output);
+    }
+
+    internal static void PrintEvent(RegionEvent e) =>
+        Console.WriteLine($"#{e.Id} beat={e.Beat} {e.Kind} {e.Text}{(e.Evidence == 0 ? "" : $" [evidence #{e.Evidence}]")}");
+
+    internal static int Number(string value) => int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture,
         out int n) ? n : throw new ArgumentException("Expected a whole number.");
 
-    private static T Named<T>(string value) where T : struct, Enum
+    internal static T Named<T>(string value) where T : struct, Enum
     {
         foreach (var name in Enum.GetNames(typeof(T)))
             if (string.Equals(name, value, StringComparison.OrdinalIgnoreCase)) return Enum.Parse<T>(name);

@@ -19,6 +19,8 @@ internal static class Program
             return RegionChecks.Survey();
         if (args.Contains("--region-trace"))
             return RegionChecks.Trace();
+        if (args.Contains("--season-survey"))
+            return SeasonChecks.Survey();
         if (args.Contains("--emotion-survey"))
             return EmotionChecks.Survey();
         if (args.Contains("--preference-survey"))
@@ -82,6 +84,10 @@ internal static class Program
             Test("region resident reads their actual rescue before choosing a reciprocal assist", RegionChecks.ResidentEffect);
             Test("region Graywing reads actual help before accompanying and shielding later work", RegionChecks.GuardianEffect);
             Test("region replay reproduces new state, chronology and command rejection", RegionChecks.Replay);
+            Test("paired season playbooks finish with different stores, fuel demands and welfare", SeasonChecks.Playbooks);
+            Test("construction consumes on-site work and pays once, even when stalled or unfinished", SeasonChecks.Construction);
+            Test("season ledgers reconcile every beat, with bounded travel and first-cold readiness", SeasonChecks.Accounting);
+            Test("season records reproduce complete and partial runs with explicit rule versions", SeasonChecks.Replay);
             Test("the same local observation and concern produce the same program decision across model arms", EmotionChecks.DecisionBoundary);
             Test("urgent aid and physics take precedence over concern", EmotionChecks.Safety);
             Test("witnessed concern changes a real rescue tie and has mixed paired outcomes", EmotionChecks.NaturalEffect);
