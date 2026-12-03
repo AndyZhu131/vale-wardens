@@ -11,6 +11,6 @@ cd tools/Region
 dotnet run -p:RestoreSources=. -- play --seed 4
 ```
 
-输入 `day` 推进到晚餐，用 `status`、`projects` 和 `ledger` 查看存货、天气预报和进度。行动选择和物理结算由程序控制。五日版继续使用 `run`，旧记录继续使用 `replay`。
+输入 `day` 推进到晚餐。用 `status`、`tasks` 和 `ledger` 查看存货、任务认领和结算。可以用 `build`、`produce`、`research` 和 `care` 公布任务，居民自行决定是否认领。五日版继续使用 `run`，旧十二日规则使用 `run --season`，既有记录可用 `replay` 查阅。
 
 [十二日玩法与对照结果](docs/village-season.md) · [当前游戏设计](docs/game-design.md) · [五日区域实验](docs/region-m1.md) · [可选关切模型与实测](docs/region-emotion.md) · [历史洪水实验](docs/flood-watch-m1.md)

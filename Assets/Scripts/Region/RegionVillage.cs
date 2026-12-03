@@ -4,7 +4,7 @@ using System.IO;
 
 namespace ValeWardens.Region
 {
-    public sealed class RegionVillage
+    public sealed partial class RegionVillage
     {
         public const int Days = 5, BeatsPerDay = 12, Deadline = Days * BeatsPerDay;
         public const int SeasonDays = 12, SeasonDeadline = SeasonDays * BeatsPerDay;
@@ -47,6 +47,7 @@ namespace ValeWardens.Region
             Events = events.AsReadOnly();
             EmotionChanges = emotionChanges.AsReadOnly();
             Dusks = dusks.AsReadOnly();
+            Tasks = tasks.AsReadOnly();
         }
 
         public int Seed { get; }
@@ -84,10 +85,11 @@ namespace ValeWardens.Region
         public int ColdExposures { get; private set; }
         public int FinalWarmEvenings { get; private set; }
         public bool BankedHeat { get; private set; }
-        public int FoodStorage => GranaryBuilt ? 10 : 5;
+        public int FoodStorage => GranaryBuilt ? (PreservationLearned ? 12 : 10) : 5;
         public int HeatReserve => Wood * (HearthBuilt ? 2 : 1) + (BankedHeat ? 1 : 0);
         public bool Complete => Beat == EndBeat;
-        public bool Stable => Complete && (Scenario == RegionScenario.Season
+        private bool IsSeason => Scenario != RegionScenario.Watch;
+        public bool Stable => Complete && (IsSeason
             ? Dusks[SeasonDays - 1].Ready && (GranaryBuilt || HearthBuilt) &&
                 FinalWarmEvenings == SeasonDays - FinalColdStart + 1
             : Survivors == workers.Length && Food >= workers.Length);
@@ -97,7 +99,8 @@ namespace ValeWardens.Region
             switch (scenario)
             {
                 case RegionScenario.Watch: return Deadline;
-                case RegionScenario.Season: return SeasonDeadline;
+                case RegionScenario.Season:
+                case RegionScenario.TaskSeason: return SeasonDeadline;
                 default: throw new ArgumentOutOfRangeException(nameof(scenario));
             }
         }
@@ -105,7 +108,7 @@ namespace ValeWardens.Region
         public bool ColdOn(int day)
         {
             if (day < 1 || day > EndBeat / BeatsPerDay) throw new ArgumentOutOfRangeException(nameof(day));
-            return Draw(day, 0, 5) == 0 || (Scenario == RegionScenario.Season &&
+            return Draw(day, 0, 5) == 0 || (IsSeason &&
                 (day == ReadinessDay + 1 || day == FirstColdEnd || day >= FinalColdStart));
         }
 
@@ -137,6 +140,9 @@ namespace ValeWardens.Region
             if (Complete) return "The watch has ended.";
             if (order.Beat != Beat) return "The order must use the current decision beat.";
             if (pending.HasValue) return "An order is already queued for this beat.";
+            if (order.Argument != 0 && order.Kind != OrderKind.Role && order.Kind != OrderKind.Rank)
+                return "Unexpected order argument.";
+            if (UsesTasks && order.Kind >= OrderKind.Build) return TaskOrderRejection(order);
             switch (order.Kind)
             {
                 case OrderKind.Priority:
@@ -175,8 +181,9 @@ namespace ValeWardens.Region
             screened = -1;
             if (!guardianBusy) ActGuardian();
             if (Beat % BeatsPerDay == 0) Supper();
+            if (UsesTasks) UpdateTasks();
             if (Complete)
-                Record(EventKind.Finish, $"{(Scenario == RegionScenario.Season ? "Twelve" : "Five")} days settled: " +
+                Record(EventKind.Finish, $"{(IsSeason ? "Twelve" : "Five")} days settled: " +
                     $"{Survivors} alive, {Food} food and {Wood} wood in store.");
             return true;
         }
@@ -188,7 +195,7 @@ namespace ValeWardens.Region
             cold = ColdOn(Day);
             farmSupply = weather == 2 ? 3 : 5;
             forageSupply = 5 + Draw(Day, 1, 3);
-            woodSupply = Scenario == RegionScenario.Season ? 3 : 5;
+            woodSupply = IsSeason ? 3 : 5;
             Record(EventKind.Dawn, $"Day {Day}: {(gusts ? "gusty" : "calm")} woods, {(cold ? "cold" : "mild")} evening.");
         }
 
@@ -220,6 +227,7 @@ namespace ValeWardens.Region
                 lastRequestDay = Day;
                 requestEvidence = Record(EventKind.Order, $"The player posts a request for Graywing to visit {request} at the village.");
             }
+            else if (UsesTasks) SettleTaskOrder(order);
             else
             {
                 var project = (VillageProject)order.Value;
@@ -278,47 +286,74 @@ namespace ValeWardens.Region
             if (worker.Travel.Site == Place.Village)
             {
                 Deposit(worker, worker.WorkEvidence);
-                if (TryAssist(index)) return;
+                if (TryAssist(index))
+                {
+                    if (UsesTasks) ReleaseTask(worker, "stopped to help Graywing", events.Count);
+                    return;
+                }
+                if (UsesTasks && worker.Fatigue >= ResidentFatigueLimit)
+                {
+                    int rest = Record(EventKind.Recovery, $"{worker.Name} rests at the village after a tiring shift.");
+                    ReleaseTask(worker, "resting after exertion", rest);
+                    worker.Fatigue -= 2;
+                    return;
+                }
                 int untilSupper = Day * BeatsPerDay - Beat;
+                if (UsesTasks && TryVillageTask(index, untilSupper)) return;
                 if (untilSupper <= 2) return;
                 if (Scenario == RegionScenario.Season && index == BuilderIndex && TryBuild(worker, untilSupper)) return;
                 int foodTarget = workers.Length;
                 if (Priority == Priority.Food)
-                    foodTarget += Scenario == RegionScenario.Season ? FoodStorage : 3;
+                    foodTarget += IsSeason ? FoodStorage : 3;
                 bool needsFood = Food < foodTarget;
-                bool needWood = Priority == Priority.Fuel && (Scenario == RegionScenario.Season
+                bool needWood = Priority == Priority.Fuel && (IsSeason
                     ? HeatReserve < HeatReserveTarget && (Food >= Survivors || (HeatReserve < 2 && index != 0))
                     : Wood == 0);
                 bool takeFood = !needWood && (needsFood || index == 0);
                 Place workSite = takeFood && index != 1 ? Place.Farm : Place.Forest;
+                if (UsesTasks && !RoutineWork(worker, ref takeFood, ref workSite)) return;
                 int trip = TravelTime(Place.Village, workSite);
-                if (Scenario == RegionScenario.Season && cold && untilSupper < 2 * trip + 2 &&
+                if (IsSeason && cold && untilSupper < 2 * trip + 2 &&
                     (takeFood ? Food >= Survivors : HeatReserve >= 2))
                     return;
                 worker.WorkSite = workSite;
                 worker.Job = takeFood ? Material.Food : Material.Wood;
                 worker.WorkEvidence = Record(EventKind.WorkChoice,
                     $"{worker.Name} chooses {worker.Job} at {worker.WorkSite}; saw store food {Food}, wood {Wood}, priority {Priority}.");
-                if (Food > 0 && untilSupper <= 2 * trip + 3)
-                {
-                    Food--;
-                    worker.PackedMeal = true;
-                    Record(EventKind.Pack, $"{worker.Name} takes 1 food from the store for the trip.", worker.WorkEvidence);
-                }
-                if (worker.WorkSite == Place.Forest && Guardian.Location == Place.Village &&
-                    worker.Familiarity > 0 && familiarDeparture < 0)
-                    familiarDeparture = index;
-                Depart(worker.Travel, worker.WorkSite.Value, worker.Name, worker.WorkEvidence);
+                DepartForWork(index, untilSupper, trip);
                 return;
             }
 
+            if (UsesTasks && ActFieldTask(index)) return;
             if (worker.Travel.Site != worker.WorkSite || worker.Load >= Capacity ||
-                Available(worker.Travel.Site, worker.Job) <= 0)
+                Available(worker.Travel.Site, worker.Job) <= 0 ||
+                (UsesTasks && (worker.Fatigue >= ResidentFatigueLimit || (ForestPaused && worker.Travel.Site == Place.Forest))))
             {
                 Depart(worker.Travel, Place.Village, worker.Name, worker.WorkEvidence);
                 return;
             }
 
+            Harvest(index);
+        }
+
+        private void DepartForWork(int index, int untilSupper, int trip)
+        {
+            var worker = workers[index];
+            if (TakesRation(untilSupper, trip))
+            {
+                Food--;
+                worker.PackedMeal = true;
+                Record(EventKind.Pack, $"{worker.Name} takes 1 food from the store for the trip.", worker.WorkEvidence);
+            }
+            if (worker.WorkSite == Place.Forest && Guardian.Location == Place.Village &&
+                worker.Familiarity > 0 && familiarDeparture < 0)
+                familiarDeparture = index;
+            Depart(worker.Travel, worker.WorkSite.Value, worker.Name, worker.WorkEvidence);
+        }
+
+        private void Harvest(int index)
+        {
+            var worker = workers[index];
             if (worker.Job == Material.Wood)
             {
                 woodSupply--;
@@ -333,8 +368,10 @@ namespace ValeWardens.Region
                 HarvestedFood++;
             }
             worker.LastWorked = Beat;
+            if (UsesTasks) worker.Fatigue++;
             int work = Record(EventKind.Harvest, $"{worker.Name} collects 1 {worker.Job} at {worker.Travel.Site}.",
                 worker.WorkEvidence);
+            if (UsesTasks && worker.Task != null) LoadTaskCargo(worker);
             if (worker.Travel.Site == Place.Forest && Draw(Beat, index + 2, gusts ? 4 : 12) == 0)
                 ForestHazard(index, work);
         }
@@ -386,6 +423,7 @@ namespace ValeWardens.Region
             Injuries++;
             worker.WoundedUntil = Beat + 6;
             worker.InjuryEvidence = Record(EventKind.Injury, $"{worker.Name} is hurt by a falling limb at the forest.", work);
+            if (UsesTasks) ReleaseTask(worker, "injured at the forest", worker.InjuryEvidence);
             if (Guardian.Location == Place.Forest)
                 SetConcern(index, EmotionExperience.WitnessedInjury, worker.InjuryEvidence,
                     ConcernAfter(worker, EmotionExperience.WitnessedInjury));
@@ -533,14 +571,15 @@ namespace ValeWardens.Region
             int carriedFood = worker.Food + (worker.PackedMeal ? 1 : 0);
             Food += carriedFood;
             Wood += worker.Wood;
-            Record(EventKind.Deliver, $"{worker.Name} delivers {carriedFood} food and {worker.Wood} wood, including any unused ration.", evidence);
+            int delivery = Record(EventKind.Deliver, $"{worker.Name} delivers {carriedFood} food and {worker.Wood} wood, including any unused ration.", evidence);
+            if (UsesTasks) SettleTaskCargo(worker, worker.CargoUnits, delivery, delivered: true);
             worker.Food = worker.Wood = 0;
             worker.PackedMeal = false;
         }
 
         private void Supper()
         {
-            int heatNeeded = Scenario == RegionScenario.Season && cold ? 2 : 1;
+            int heatNeeded = IsSeason && cold ? 2 : 1;
             bool heated = HeatReserve >= heatNeeded;
             if (heated)
             {
@@ -556,6 +595,7 @@ namespace ValeWardens.Region
             {
                 if (!worker.Alive) continue;
                 bool home = worker.Travel.Location == Place.Village;
+                if (UsesTasks && home) worker.Fatigue = 0;
                 if (home && Food > 0)
                 {
                     Food--;
@@ -565,7 +605,15 @@ namespace ValeWardens.Region
                 else if (worker.PackedMeal || worker.Food > 0)
                 {
                     if (worker.PackedMeal) worker.PackedMeal = false;
-                    else worker.Food--;
+                    else
+                    {
+                        worker.Food--;
+                        if (UsesTasks && worker.CargoTask?.Kind == VillageTaskKind.Food)
+                        {
+                            int meal = Record(EventKind.Dinner, $"{worker.Name} eats 1 gathered food from their pack.");
+                            SettleTaskCargo(worker, 1, meal, delivered: false);
+                        }
+                    }
                     Eaten++;
                     worker.Hunger = 0;
                 }
@@ -580,10 +628,11 @@ namespace ValeWardens.Region
                 {
                     worker.ColdUntil = Beat + 3;
                     ColdExposures++;
-                    Record(EventKind.Cold, $"{worker.Name} loses the first two beats of work to cold exposure.");
+                    int exposure = Record(EventKind.Cold, $"{worker.Name} loses the first two beats of work to cold exposure.");
+                    if (UsesTasks) ReleaseTask(worker, "cold exposure", exposure);
                 }
             }
-            if (Scenario == RegionScenario.Season)
+            if (IsSeason)
             {
                 if (Day >= FinalColdStart && heated) FinalWarmEvenings++;
                 if (Food > FoodStorage)
@@ -612,7 +661,12 @@ namespace ValeWardens.Region
                 worker.Carried = false;
                 Passenger = -1;
             }
-            Record(EventKind.Death, $"{worker.Name} dies of hunger; any remaining pack is lost.");
+            int death = Record(EventKind.Death, $"{worker.Name} dies of hunger; any remaining pack is lost.");
+            if (UsesTasks)
+            {
+                ReleaseTask(worker, "died of hunger", death);
+                SettleTaskCargo(worker, worker.CargoUnits, death, delivered: false);
+            }
         }
 
         private int Record(EventKind kind, string text, int evidence = 0)

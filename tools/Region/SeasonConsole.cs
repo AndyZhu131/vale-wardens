@@ -8,7 +8,7 @@ internal static class SeasonConsole
 {
     internal static RegionReplay Play(int seed, RegionEmotion emotion)
     {
-        var world = new RegionVillage(seed, null, weights: emotion?.Weights, scenario: RegionScenario.Season);
+        var world = new RegionVillage(seed, null, weights: emotion?.Weights, scenario: RegionScenario.TaskSeason);
         var orders = new List<RegionOrder>();
         Console.WriteLine("Keep all three residents alive through day 12, finish a project and heat the village on days 10 to 12.");
         Console.WriteLine("Finish with 3 food and 4 heat units. Aim for those reserves by day 4, before the first cold spell.");
@@ -30,9 +30,11 @@ internal static class SeasonConsole
                     case "help" when words.Length == 1: Help(); break;
                     case "status" when words.Length == 1: Status(world); break;
                     case "projects" when words.Length == 1: Projects(world); break;
+                    case "tasks" when words.Length == 1: Tasks(world); break;
+                    case "task" when words.Length == 2: Tasks(world, Number(words[1])); break;
                     case "ledger" when words.Length == 1: Ledger(world); break;
                     case "quit" when words.Length == 1:
-                        return new RegionReplay(seed, orders, emotion, RegionScenario.Season, world.Beat);
+                        return new RegionReplay(seed, orders, emotion, world.Scenario, world.Beat);
                     case "log" when words.Length <= 2:
                         foreach (var entry in world.Events.Skip(Math.Max(0, world.Events.Count - Count(words, 20))))
                             PrintEvent(entry);
@@ -50,18 +52,44 @@ internal static class SeasonConsole
                     case "build" when words.Length == 2:
                         Post(world, orders, OrderKind.Build, (int)Named<VillageProject>(words[1]));
                         break;
+                    case "produce" when words.Length == 2:
+                        Post(world, orders, OrderKind.Produce, (int)Named<Material>(words[1]));
+                        break;
+                    case "research" when words.Length == 2 && words[1].Equals("Preservation", StringComparison.OrdinalIgnoreCase):
+                        Post(world, orders, OrderKind.Research, 0);
+                        break;
+                    case "care" when words.Length == 1:
+                        Post(world, orders, OrderKind.Care, 0);
+                        break;
+                    case "rank" when words.Length == 3:
+                        Post(world, orders, OrderKind.Rank, Number(words[1]), (int)Named<TaskRank>(words[2]));
+                        break;
+                    case "role" when words.Length == 3:
+                        int index = world.Workers.ToList().FindIndex(w => w.Name.Equals(words[1], StringComparison.OrdinalIgnoreCase));
+                        Post(world, orders, OrderKind.Role, index, (int)Named<WorkRole>(words[2]));
+                        break;
+                    case "pause" when words.Length == 2 && words[1].Equals("Forest", StringComparison.OrdinalIgnoreCase):
+                    case "resume" when words.Length == 2 && words[1].Equals("Forest", StringComparison.OrdinalIgnoreCase):
+                        Post(world, orders, OrderKind.ForestPause, command == "pause" ? 1 : 0);
+                        break;
+                    case "cancel" when words.Length == 2:
+                        Post(world, orders, OrderKind.Cancel, Number(words[1]));
+                        break;
                     default: Console.WriteLine("Unknown command or arguments. Enter help for commands."); break;
                 }
             }
             catch (ArgumentException error) { Console.WriteLine(error.Message); }
         }
-        return new RegionReplay(seed, orders, emotion, RegionScenario.Season, world.Beat);
+        return new RegionReplay(seed, orders, emotion, world.Scenario, world.Beat);
     }
 
     private static void Help()
     {
         Console.WriteLine("status | projects | ledger | log [COUNT] | step [BEATS] | day | quit");
-        Console.WriteLine("priority Balanced|Food|Fuel | visit Farm|Forest|Den | build Granary|Hearth");
+        Console.WriteLine("tasks | task ID | build Granary|Hearth | produce Food|Wood | research Preservation | care");
+        Console.WriteLine("priority Balanced|Food|Fuel | rank ID Low|Normal|High | cancel ID");
+        Console.WriteLine("role NAME Flexible|Food|Fuel|Building|Care | pause Forest | resume Forest");
+        Console.WriteLine("visit Farm|Forest|Den posts a request Graywing can choose to follow.");
         Console.WriteLine("Each accepted order advances one beat. Enter day to advance to the next supper.");
     }
 
@@ -72,9 +100,9 @@ internal static class SeasonConsole
         return count;
     }
 
-    private static void Post(RegionVillage world, List<RegionOrder> orders, OrderKind kind, int value)
+    private static void Post(RegionVillage world, List<RegionOrder> orders, OrderKind kind, int value, int argument = 0)
     {
-        var order = new RegionOrder(world.Beat, kind, value);
+        var order = new RegionOrder(world.Beat, kind, value, argument);
         if (!world.Queue(order, out string rejection))
         {
             Console.WriteLine(rejection);
@@ -107,6 +135,9 @@ internal static class SeasonConsole
                 case EventKind.ProjectStarted:
                 case EventKind.ProjectWork:
                 case EventKind.ProjectFinished:
+                case EventKind.TaskPosted:
+                case EventKind.TaskDone:
+                case EventKind.TaskCancelled:
                 case EventKind.Spoilage: PrintEvent(e); break;
             }
         }
@@ -134,10 +165,16 @@ internal static class SeasonConsole
                 (p.WoundedUntil > world.Beat ? $", wounded until beat {p.WoundedUntil}" : "") +
                 (p.ColdUntil > world.Beat ? $", cold until beat {p.ColdUntil}" : "");
             Console.WriteLine($"{p.Name} at {position}{health}, carrying {p.Food} food and {p.Wood} wood" +
-                $"{(p.PackedMeal ? " plus a road meal" : "")}, {p.Hunger} consecutive missed meals.");
+                $"{(p.PackedMeal ? " plus a road meal" : "")}, {p.Hunger} consecutive missed meals." +
+                (world.UsesTasks ? $" Role {p.Role}, fatigue {p.Fatigue}/{RegionVillage.ResidentFatigueLimit}." +
+                    (p.ClaimedTaskId.HasValue ? $" Task {p.ClaimedTaskId}." : "") +
+                    (p.CargoTaskId.HasValue ? $" {p.CargoUnits} gathered for task {p.CargoTaskId}." : "") : ""));
         }
         Console.WriteLine($"Graywing at {Location(world.Guardian)}, {world.Stamina}/{RegionVillage.MaxStamina} stamina.");
         Console.WriteLine($"Granary {ProjectStatus(world, VillageProject.Granary)} | Hearth {ProjectStatus(world, VillageProject.Hearth)}");
+        if (world.UsesTasks)
+            Console.WriteLine($"Forest work {(world.ForestPaused ? "paused" : "open")} | " +
+                $"{world.Tasks.Count(t => t.State != TaskState.Done && t.State != TaskState.Cancelled)} open tasks. Enter tasks for details.");
         if (world.Complete)
         {
             Console.WriteLine($"{world.FinalWarmEvenings}/{RegionVillage.SeasonDays - RegionVillage.FinalColdStart + 1} final cold evenings heated.");
@@ -161,7 +198,29 @@ internal static class SeasonConsole
                 $"{plan.Food} food, {plan.Wood} wood, {plan.Work} work beats. {effect}");
         }
         Console.WriteLine("Ivo works at the village on eligible mornings, up to two beats a day when supper food is in store.");
-        Console.WriteLine("Only one project can be underway. Committed supplies stay with it.");
+        Console.WriteLine("Only one paid construction can be underway. Committed supplies are consumed at the first shift.");
+        Console.WriteLine("Preservation requires Granary, one wood and two Ivo shifts. It protects two more food overnight.");
+    }
+
+    internal static void Tasks(RegionVillage world, int? id = null)
+    {
+        var selected = world.Tasks.Where(t => !id.HasValue || t.Id == id.Value).ToArray();
+        if (selected.Length == 0)
+        {
+            Console.WriteLine(id.HasValue ? $"No task {id}." : "No village tasks posted.");
+            return;
+        }
+        foreach (var task in selected)
+        {
+            var owners = world.Workers.Where(p => p.ClaimedTaskId == task.Id)
+                .Select(p => p.Name + (p.ReservedUnits > 0 ? $" ({p.ReservedUnits} reserved)" : ""));
+            string progress = task.State == TaskState.InProgress ? "In progress" : task.State.ToString();
+            Console.WriteLine($"Task {task.Id} {task.Kind} | {progress} | {task.Rank} | {task.Progress}/{task.Target}" +
+                $" | owners {string.Join(", ", owners.DefaultIfEmpty("none"))} ({task.Capacity} slots)" +
+                (task.InTransit > 0 ? $" | {task.InTransit} in packs" : "") +
+                (task.MaterialsCommitted ? " | materials spent" : "") +
+                (task.Reason != null ? $" | {task.Reason}" : ""));
+        }
     }
 
     private static string ProjectStatus(RegionVillage world, VillageProject project)

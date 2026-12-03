@@ -21,6 +21,8 @@ internal static class Program
             return RegionChecks.Trace();
         if (args.Contains("--season-survey"))
             return SeasonChecks.Survey();
+        if (args.Contains("--task-survey"))
+            return TaskChecks.Survey();
         if (args.Contains("--emotion-survey"))
             return EmotionChecks.Survey();
         if (args.Contains("--preference-survey"))
@@ -88,6 +90,12 @@ internal static class Program
             Test("construction consumes on-site work and pays once, even when stalled or unfinished", SeasonChecks.Construction);
             Test("season ledgers reconcile every beat, with bounded travel and first-cold readiness", SeasonChecks.Accounting);
             Test("season records reproduce complete and partial runs with explicit rule versions", SeasonChecks.Replay);
+            Test("task production reserves two residents and counts only physical deliveries after injury and reassignment", TaskChecks.Production);
+            Test("cancellation and forest safety release workers and preserve cargo and travel", TaskChecks.CancellationAndSafety);
+            Test("task rank, ability, dependencies and material costs govern construction and research", TaskChecks.ConstructionAndResearch);
+            Test("local care shortens actual recovery while Graywing can decline a request", TaskChecks.CareAndAutonomy);
+            Test("arrivals leave eligible work pending and role preferences yield to essential needs", TaskChecks.PendingAndRole);
+            Test("V5 task replays preserve the seed, events and optional feedback alongside V4", TaskChecks.Replay);
             Test("the same local observation and concern produce the same program decision across model arms", EmotionChecks.DecisionBoundary);
             Test("urgent aid and physics take precedence over concern", EmotionChecks.Safety);
             Test("witnessed concern changes a real rescue tie and has mixed paired outcomes", EmotionChecks.NaturalEffect);

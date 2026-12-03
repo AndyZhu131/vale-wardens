@@ -11,6 +11,7 @@ namespace ValeWardens.Region
         private const string ArchivedFormat = "Vale Wardens Region 2";
         private const string EmotionFormat = "Vale Wardens Region 3";
         private const string SeasonFormat = "Vale Wardens Region 4";
+        private const string TaskFormat = "Vale Wardens Region 5";
         private const string Programmatic = "programmatic";
         public int Seed { get; }
         public IReadOnlyList<RegionOrder> Orders { get; }
@@ -34,6 +35,9 @@ namespace ValeWardens.Region
                 int beat = ordered[i].Beat;
                 if (beat < 0 || beat >= ThroughBeat || (i > 0 && ordered[i - 1].Beat == beat))
                     throw new InvalidDataException("Orders must occupy distinct decision beats before the replay end.");
+                if (scenario != RegionScenario.TaskSeason && ((int)ordered[i].Kind > (int)OrderKind.Build ||
+                    ordered[i].Argument != 0))
+                    throw new InvalidDataException("Task orders require a Region V5 replay.");
             }
             Orders = ordered.AsReadOnly();
             Emotion = emotion;
@@ -67,9 +71,10 @@ namespace ValeWardens.Region
 
         public void Write(TextWriter writer)
         {
-            writer.WriteLine(Scenario == RegionScenario.Season ? SeasonFormat : Emotion == null ? Format : EmotionFormat);
+            writer.WriteLine(Scenario == RegionScenario.TaskSeason ? TaskFormat :
+                Scenario == RegionScenario.Season ? SeasonFormat : Emotion == null ? Format : EmotionFormat);
             writer.WriteLine(Seed.ToString(CultureInfo.InvariantCulture));
-            if (Scenario == RegionScenario.Season)
+            if (Scenario != RegionScenario.Watch)
             {
                 writer.WriteLine(FormattableString.Invariant($"{ThroughBeat} {Orders.Count} {Emotion?.Feedback.Count ?? 0}"));
                 if (Emotion == null) writer.WriteLine(Programmatic);
@@ -84,7 +89,9 @@ namespace ValeWardens.Region
                 writer.WriteLine(Emotion.Weights.ToString());
             }
             foreach (var order in Orders)
-                writer.WriteLine(FormattableString.Invariant($"{order.Beat} {(int)order.Kind} {order.Value}"));
+                writer.WriteLine(Scenario == RegionScenario.TaskSeason
+                    ? FormattableString.Invariant($"{order.Beat} {(int)order.Kind} {order.Value} {order.Argument}")
+                    : FormattableString.Invariant($"{order.Beat} {(int)order.Kind} {order.Value}"));
             if (Emotion != null)
                 foreach (var item in Emotion.Feedback)
                     writer.WriteLine(FormattableString.Invariant($"{item.AfterBeat} {item.SourceEvent} {(int)item.Appraisal}"));
@@ -95,13 +102,14 @@ namespace ValeWardens.Region
             string format = reader.ReadLine();
             if (format == ArchivedFormat)
                 throw new InvalidDataException("Region V2 is an archival escort-action replay. Use its original runtime to inspect it.");
-            if (format != Format && format != EmotionFormat && format != SeasonFormat)
+            if (format != Format && format != EmotionFormat && format != SeasonFormat && format != TaskFormat)
                 throw new InvalidDataException("Unsupported region replay.");
             int seed = ReadInt(reader.ReadLine());
             var orders = new List<RegionOrder>();
-            if (format == EmotionFormat || format == SeasonFormat)
+            if (format != Format)
             {
-                bool season = format == SeasonFormat;
+                bool tasks = format == TaskFormat;
+                bool season = format == SeasonFormat || tasks;
                 int end = season ? RegionVillage.SeasonDeadline : RegionVillage.Deadline;
                 var header = Row(reader.ReadLine(), season ? 3 : 2);
                 int through = season ? header[0] : end;
@@ -114,7 +122,7 @@ namespace ValeWardens.Region
                 if (model == EmotionWeights.Format) weights = EmotionWeights.Parse(reader.ReadLine());
                 else if (!season || model != Programmatic || feedbackCount != 0)
                     throw new InvalidDataException("Unsupported guardian emotion model version in replay.");
-                for (int i = 0; i < orderCount; i++) orders.Add(ReadOrder(reader.ReadLine()));
+                for (int i = 0; i < orderCount; i++) orders.Add(ReadOrder(reader.ReadLine(), tasks));
                 var feedback = new List<EmotionFeedback>();
                 for (int i = 0; i < feedbackCount; i++)
                 {
@@ -123,7 +131,7 @@ namespace ValeWardens.Region
                 }
                 if (reader.ReadLine() != null) throw new InvalidDataException("Unexpected region replay fields.");
                 return new RegionReplay(seed, orders, weights.HasValue ? new RegionEmotion(weights.Value, feedback) : null,
-                    season ? RegionScenario.Season : RegionScenario.Watch, through);
+                    tasks ? RegionScenario.TaskSeason : season ? RegionScenario.Season : RegionScenario.Watch, through);
             }
             string line;
             while ((line = reader.ReadLine()) != null)
@@ -134,10 +142,10 @@ namespace ValeWardens.Region
             return new RegionReplay(seed, orders);
         }
 
-        private static RegionOrder ReadOrder(string line)
+        private static RegionOrder ReadOrder(string line, bool tasks = false)
         {
-            var fields = Row(line, 3);
-            return new RegionOrder(fields[0], (OrderKind)fields[1], fields[2]);
+            var fields = Row(line, tasks ? 4 : 3);
+            return new RegionOrder(fields[0], (OrderKind)fields[1], fields[2], tasks ? fields[3] : 0);
         }
 
         private static int[] Row(string line, int columns)

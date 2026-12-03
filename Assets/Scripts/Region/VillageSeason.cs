@@ -2,7 +2,7 @@ using System;
 
 namespace ValeWardens.Region
 {
-    public enum RegionScenario { Watch, Season }
+    public enum RegionScenario { Watch, Season, TaskSeason }
     public enum VillageProject { Granary, Hearth }
 
     public readonly struct ProjectPlan

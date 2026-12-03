@@ -13,7 +13,7 @@ internal static class Program
         {
             Console.WriteLine("play [--seed N] [--record FILE] [--emotion [--model FILE]]");
             Console.WriteLine("run [--seed N] [--priority Balanced|Food|Fuel] [--change BEAT:PRIORITY] [--visit BEAT:PLACE]");
-            Console.WriteLine("    [--season [--build BEAT:Granary|Hearth] [--until BEAT]] [--trace] [--record FILE]");
+            Console.WriteLine("    [--season|--tasks] [--build BEAT:Granary|Hearth] [--until BEAT] [--trace] [--record FILE]");
             Console.WriteLine("    [--emotion [--model FILE] [--feedback AFTER:EVENT:MoreConcern|LessConcern]]");
             Console.WriteLine("replay FILE [--trace]");
             return 0;
@@ -33,6 +33,7 @@ internal static class Program
             {
                 bool interactive = args[0] == "play";
                 bool season = interactive;
+                bool taskSeason = interactive;
                 int seed = 4;
                 int? through = null;
                 var orders = new List<RegionOrder>();
@@ -43,9 +44,10 @@ internal static class Program
                     string item = args[i];
                     if (interactive && item != "--seed" && item != "--record" && item != "--emotion" && item != "--model")
                         throw new ArgumentException($"Use {item} with run, or enter commands after starting play.");
-                    if (item == "--season")
+                    if (item == "--season" || item == "--tasks")
                     {
                         season = true;
+                        if (item == "--tasks") taskSeason = true;
                         continue;
                     }
                     if (item == "--trace")
@@ -103,7 +105,7 @@ internal static class Program
                     weights = EmotionWeights.Read(model);
                 }
                 if (!season && (through.HasValue || orders.Any(order => order.Kind == OrderKind.Build)))
-                    throw new ArgumentException("--build and --until require --season.");
+                    throw new ArgumentException("--build and --until require --season or --tasks.");
                 var emotion = useEmotion ? new RegionEmotion(weights, feedback) : null;
                 if (interactive)
                 {
@@ -113,16 +115,18 @@ internal static class Program
                     Save(recordPath, replay);
                     return 0;
                 }
-                replay = new RegionReplay(seed, orders, emotion, season ? RegionScenario.Season : RegionScenario.Watch, through);
+                replay = new RegionReplay(seed, orders, emotion,
+                    taskSeason ? RegionScenario.TaskSeason : season ? RegionScenario.Season : RegionScenario.Watch, through);
             }
             else throw new ArgumentException("Use play, run or replay. See --help.");
 
             var world = replay.Play();
             Save(recordPath, replay);
-            if (world.Scenario == RegionScenario.Season)
+            if (world.Scenario != RegionScenario.Watch)
             {
                 SeasonConsole.Status(world);
                 SeasonConsole.Ledger(world);
+                if (world.UsesTasks) SeasonConsole.Tasks(world);
             }
             else
             {

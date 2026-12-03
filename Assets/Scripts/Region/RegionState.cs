@@ -6,13 +6,14 @@ namespace ValeWardens.Region
     public enum Place { Village, Farm, Forest, Den }
     public enum Priority { Balanced, Food, Fuel }
     public enum Material { Food, Wood }
-    public enum OrderKind { Priority, RequestVisit, Build }
+    public enum OrderKind { Priority, RequestVisit, Build, Produce, Research, Care, Rank, Role, ForestPause, Cancel }
     public enum ActionKind { Wait, Rest, Travel, Lift, Screen }
     public enum EventKind
     {
         Dawn, Order, WorkChoice, Pack, Depart, Arrive, Harvest, Deliver, Injury, Recovery, Lift, Rescue,
         Assist, Follow, Screen, Shield, Dinner, Cold, Death, Finish,
-        ProjectStarted, ProjectWork, ProjectFinished, Spoilage
+        ProjectStarted, ProjectWork, ProjectFinished, Spoilage,
+        TaskPosted, TaskClaimed, TaskReleased, TaskProgress, TaskDone, TaskCancelled
     }
 
     [Flags]
@@ -20,14 +21,15 @@ namespace ValeWardens.Region
 
     public readonly struct RegionOrder
     {
-        public readonly int Beat, Value;
+        public readonly int Beat, Value, Argument;
         public readonly OrderKind Kind;
 
-        public RegionOrder(int beat, OrderKind kind, int value)
+        public RegionOrder(int beat, OrderKind kind, int value, int argument = 0)
         {
             Beat = beat;
             Kind = kind;
             Value = value;
+            Argument = argument;
         }
     }
 
@@ -70,6 +72,14 @@ namespace ValeWardens.Region
         internal int Concern;
         public bool Carried { get; internal set; }
         public int WoundedUntil { get; internal set; }
+        public int Fatigue { get; internal set; }
+        public WorkRole Role { get; internal set; }
+        public int? ClaimedTaskId => Task?.Id;
+        public int ReservedUnits { get; internal set; }
+        public int? CargoTaskId => CargoTask?.Id;
+        public int CargoUnits { get; internal set; }
+        internal VillageTask Task, CargoTask;
+        internal int TaskClaimEvent;
         internal int ColdUntil, RescueEvidence, FamiliarityEvidence;
         internal int WorkEvidence, InjuryEvidence, LiftEvidence, LastWorked;
         internal bool Assisted;
