@@ -11,7 +11,7 @@ namespace ValeWardens.Region
     public enum EventKind
     {
         Dawn, Order, WorkChoice, Pack, Depart, Arrive, Harvest, Deliver, Injury, Recovery, Lift, Rescue,
-        Assist, Follow, Screen, Shield, Dinner, Cold, Death, Finish, EscortRest, EscortFeedback
+        Assist, Follow, Screen, Shield, Dinner, Cold, Death, Finish
     }
 
     [Flags]
@@ -65,7 +65,8 @@ namespace ValeWardens.Region
         public bool PackedMeal { get; internal set; }
         public int Load => Food + Wood + (PackedMeal ? 1 : 0);
         public int Trust { get; internal set; }
-        public int Familiarity { get; internal set; }
+        public int Familiarity => Concern / EmotionWeights.Unit;
+        internal int Concern;
         public bool Carried { get; internal set; }
         public int WoundedUntil { get; internal set; }
         internal int ColdUntil, RescueEvidence, FamiliarityEvidence;

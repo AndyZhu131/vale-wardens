@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 
 namespace ValeWardens.Region
 {
@@ -10,6 +11,8 @@ namespace ValeWardens.Region
         private const int RelationshipLimit = 3;
         private readonly Worker[] workers = { new Worker("Mara"), new Worker("Fen"), new Worker("Ivo") };
         private readonly List<RegionEvent> events = new List<RegionEvent>();
+        private readonly List<EmotionChange> emotionChanges = new List<EmotionChange>();
+        private readonly HashSet<int> appraisedEvents = new HashSet<int>();
         private readonly IRegionGuardianPolicy policy;
         private readonly RelationshipUse use;
         private RegionOrder? pending;
@@ -19,21 +22,21 @@ namespace ValeWardens.Region
         private int farmSupply, forageSupply, woodSupply;
         private bool gusts, cold;
 
-        public RegionVillage(int seed, IRegionGuardianPolicy policy = null)
-            : this(seed, policy, RelationshipUse.Both) { }
+        public RegionVillage(int seed) : this(seed, null, RelationshipUse.Both) { }
 
-        public RegionVillage(int seed, PreferenceMode mode, PreferenceWeights weights)
-            : this(seed, null, RelationshipUse.Both, new GuardianPreference(mode, weights)) { }
+        public RegionVillage(int seed, EmotionWeights weights) : this(seed, null, RelationshipUse.Both, weights) { }
 
-        internal RegionVillage(int seed, IRegionGuardianPolicy policy, RelationshipUse use, GuardianPreference preference = null)
+        internal RegionVillage(int seed, IRegionGuardianPolicy policy, RelationshipUse use = RelationshipUse.Both,
+            EmotionWeights? weights = null)
         {
             Seed = seed;
             this.policy = policy ?? new RegionGuardianRules();
             this.use = use;
-            Preference = preference;
+            EmotionModel = weights;
             Guardian.Site = Place.Den;
             Workers = Array.AsReadOnly(workers);
             Events = events.AsReadOnly();
+            EmotionChanges = emotionChanges.AsReadOnly();
         }
 
         public int Seed { get; }
@@ -42,7 +45,8 @@ namespace ValeWardens.Region
         public Priority Priority { get; private set; }
         public IReadOnlyList<Worker> Workers { get; }
         public IReadOnlyList<RegionEvent> Events { get; }
-        public GuardianPreference Preference { get; }
+        public EmotionWeights? EmotionModel { get; }
+        public IReadOnlyList<EmotionChange> EmotionChanges { get; }
         public Traveller Guardian { get; } = new Traveller();
         public int Stamina { get; private set; } = MaxStamina;
         public int Passenger { get; private set; } = -1;
@@ -193,7 +197,7 @@ namespace ValeWardens.Region
             if (worker.Travel.Site == Place.Village)
             {
                 Deposit(worker, worker.WorkEvidence);
-                if (TryAssist(worker)) return;
+                if (TryAssist(index)) return;
                 int untilSupper = Day * BeatsPerDay - Beat;
                 if (untilSupper <= 2) return;
                 bool needsFood = Food < workers.Length + (Priority == Priority.Food ? 3 : 0);
@@ -261,22 +265,62 @@ namespace ValeWardens.Region
             Injuries++;
             worker.WoundedUntil = Beat + 6;
             worker.InjuryEvidence = Record(EventKind.Injury, $"{worker.Name} is hurt by a falling limb at the forest.", work);
+            if (Guardian.Location == Place.Forest)
+                SetConcern(index, EmotionExperience.WitnessedInjury, worker.InjuryEvidence,
+                    ConcernAfter(worker, EmotionExperience.WitnessedInjury));
         }
 
-        private bool TryAssist(Worker worker)
+        private bool TryAssist(int index)
         {
+            var worker = workers[index];
             if ((use & RelationshipUse.Residents) == 0 || worker.Assisted || worker.Trust < 2 ||
                 worker.RescueEvidence == 0 || Guardian.Location != Place.Village || Passenger >= 0 ||
                 Stamina > MaxStamina - 2)
                 return false;
             worker.Assisted = true;
             Stamina += 2;
-            int before = worker.Familiarity;
-            worker.Familiarity = Math.Min(RelationshipLimit, before + 1);
-            worker.FamiliarityEvidence = Record(EventKind.Assist,
-                $"{worker.Name} stops work to help Graywing recover 2 stamina. " +
-                $"Graywing's familiarity with {worker.Name} {before}->{worker.Familiarity}.", worker.RescueEvidence);
+            int after = ConcernAfter(worker, EmotionExperience.ReceivedAid);
+            string detail = EmotionModel.HasValue ? "" :
+                $" Graywing's familiarity with {worker.Name} {worker.Familiarity}->{after / EmotionWeights.Unit}.";
+            int aid = Record(EventKind.Assist, $"{worker.Name} stops work to help Graywing recover 2 stamina." + detail,
+                worker.RescueEvidence);
+            SetConcern(index, EmotionExperience.ReceivedAid, aid, after);
             return true;
+        }
+
+        private int ConcernAfter(Worker worker, EmotionExperience experience) => EmotionModel.HasValue
+            ? EmotionModel.Value.Observe(worker.Concern, experience)
+            : EmotionWeights.Clamp(worker.Concern + (experience == EmotionExperience.ReceivedAid ? EmotionWeights.Unit : 0));
+
+        private EmotionChange SetConcern(int person, EmotionExperience experience, int sourceEvent, int after,
+            CareAppraisal? appraisal = null)
+        {
+            var worker = workers[person];
+            int previousFamiliarity = worker.Familiarity;
+            var change = new EmotionChange(Beat, sourceEvent, person, experience, worker.Concern, after, appraisal);
+            worker.Concern = after;
+            if (worker.Familiarity != previousFamiliarity) worker.FamiliarityEvidence = sourceEvent;
+            emotionChanges.Add(change);
+            return change;
+        }
+
+        public EmotionChange ApplyEmotionFeedback(EmotionFeedback feedback)
+        {
+            if (!EmotionModel.HasValue) throw new InvalidOperationException("Emotion appraisals require a model watch.");
+            if (!feedback.IsValid || feedback.AfterBeat != Beat)
+                throw new InvalidDataException("Emotion appraisal must follow the specified settled beat.");
+            if (appraisedEvents.Contains(feedback.SourceEvent))
+                throw new InvalidDataException("This experience already has an appraisal.");
+            if (appraisedEvents.Count == RegionEmotion.FeedbackBudget)
+                throw new InvalidDataException("Emotion appraisal budget exhausted.");
+            foreach (var observed in emotionChanges)
+            {
+                if (observed.SourceEvent != feedback.SourceEvent) continue;
+                int after = EmotionModel.Value.Appraise(workers[observed.Person].Concern, feedback.Appraisal);
+                appraisedEvents.Add(feedback.SourceEvent);
+                return SetConcern(observed.Person, observed.Experience, feedback.SourceEvent, after, feedback.Appraisal);
+            }
+            throw new InvalidDataException("Graywing did not personally experience that settled event.");
         }
 
         private void ActGuardian()
@@ -296,23 +340,11 @@ namespace ValeWardens.Region
                 site == Place.Village && Food < workers.Length, nearby.AsReadOnly(),
                 (use & RelationshipUse.Graywing) != 0 ? familiarDeparture : -1, Day * BeatsPerDay - Beat);
             var action = policy.Choose(observation);
-            bool coachable = Preference != null && policy is RegionGuardianRules &&
-                GuardianPreference.Eligible(observation, action, Beat);
-            int score = coachable ? Preference.Score(observation) : 0;
-            if (coachable && Preference.Mode != PreferenceMode.Rule && score < 0)
-                action = new GuardianAction(ActionKind.Rest);
             switch (action.Kind)
             {
                 case ActionKind.Wait: return;
                 case ActionKind.Rest:
                     Stamina = Math.Min(MaxStamina, Stamina + (site == Place.Forest ? 1 : 2));
-                    if (coachable)
-                    {
-                        int rested = Record(EventKind.EscortRest,
-                            $"Graywing lets {workers[observation.FamiliarDeparture].Name} leave and rests: " +
-                            $"{observation.Stamina}->{Stamina} stamina.");
-                        Preference.Settle(observation, Beat, rested, score, EscortChoice.Rest);
-                    }
                     return;
                 case ActionKind.Travel:
                     int cost = Passenger >= 0 ? 3 : 2;
@@ -329,9 +361,8 @@ namespace ValeWardens.Region
                             companion.FamiliarityEvidence);
                     }
                     Stamina -= cost;
-                    int departure = Depart(Guardian, action.Target, "Graywing",
+                    Depart(Guardian, action.Target, "Graywing",
                         escort != 0 ? escort : cue == action.Target ? requestEvidence : 0);
-                    if (coachable) Preference.Settle(observation, Beat, departure, score, EscortChoice.Follow);
                     if (Passenger >= 0)
                     {
                         var ward = workers[Passenger].Travel;
@@ -361,15 +392,6 @@ namespace ValeWardens.Region
             }
             Record(EventKind.Recovery, "Graywing's proposed action is unavailable; it stays and rests.");
             Stamina = Math.Min(MaxStamina, Stamina + (site == Place.Forest ? 1 : 2));
-        }
-
-        public PreferenceUpdate ApplyEscortFeedback(EscortFeedback feedback)
-        {
-            if (Preference == null) throw new InvalidOperationException("This watch has no escort coaching session.");
-            var update = Preference.Teach(Beat, feedback);
-            Record(EventKind.EscortFeedback, $"Player {feedback.Verdict} for {feedback.Action} at beat {feedback.DecisionBeat}; " +
-                $"weights {update.Before} -> {update.After}.", update.ActionEvent);
-            return update;
         }
 
         private static bool FindLocal(List<LocalWorker> nearby, int person, out LocalWorker worker)

@@ -11,6 +11,6 @@ cd tools/Region
 dotnet run -p:RestoreSources=. -- run --seed 4 --priority Balanced --trace
 ```
 
-当前入口是终端，角色由程序策略控制。此前 Unity 洪水场景作为可复现的历史实验保留。
+当前入口是终端，行动选择和物理结算由程序控制。可用 `--emotion` 试验灰翼如何根据亲历事件更新对某位居民的关切。此前 Unity 洪水场景作为可复现的历史实验保留。
 
-[区域村庄玩法、规则与证据](docs/region-m1.md) · [当前游戏设计](docs/game-design.md) · [历史洪水实验](docs/flood-watch-m1.md)
+[区域村庄玩法、规则与证据](docs/region-m1.md) · [可选关切模型与实测](docs/region-emotion.md) · [当前游戏设计](docs/game-design.md) · [历史洪水实验](docs/flood-watch-m1.md)

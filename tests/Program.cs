@@ -19,8 +19,13 @@ internal static class Program
             return RegionChecks.Survey();
         if (args.Contains("--region-trace"))
             return RegionChecks.Trace();
+        if (args.Contains("--emotion-survey"))
+            return EmotionChecks.Survey();
         if (args.Contains("--preference-survey"))
-            return PreferenceChecks.Survey();
+        {
+            Console.Error.WriteLine("The escort action survey is archival. See docs/region-preference.md.");
+            return 1;
+        }
         if (args.Contains("--relationship-trace"))
             return RelationshipSurvey.Trace();
         if (args.Contains("--layout-trace"))
@@ -77,12 +82,12 @@ internal static class Program
             Test("region resident reads their actual rescue before choosing a reciprocal assist", RegionChecks.ResidentEffect);
             Test("region Graywing reads actual help before accompanying and shielding later work", RegionChecks.GuardianEffect);
             Test("region replay reproduces new state, chronology and command rejection", RegionChecks.Replay);
-            Test("escort coaching excludes urgent, unobserved, exhausted and noncomparable choices", PreferenceChecks.Eligibility);
-            Test("escort feedback credits exactly one actual action and can correct a later action", PreferenceChecks.Credit);
-            Test("escort weights stay bounded and malformed checkpoints are rejected", PreferenceChecks.Bounds);
-            Test("online escort weights change the live continuation while frozen and reversed controls do not", PreferenceChecks.Live);
-            Test("V2 escort replay reconstructs weights, decisions and consequences without changing V1", PreferenceChecks.Replay);
-            Test("V2 escort replay preserves the submission order of feedback on the same beat", PreferenceChecks.SameBeatReplay);
+            Test("the same local observation and concern produce the same program decision across model arms", EmotionChecks.DecisionBoundary);
+            Test("urgent aid and physics take precedence over concern", EmotionChecks.Safety);
+            Test("witnessed concern changes a real rescue tie and has mixed paired outcomes", EmotionChecks.NaturalEffect);
+            Test("appraisals use personally experienced settled events and update only directed concern", EmotionChecks.Grounding);
+            Test("emotion weights and recurrent state are bounded and invalid files are rejected", EmotionChecks.Bounds);
+            Test("V3 reproduces emotion evidence and same-beat appraisals, and V2 is explicitly archived", EmotionChecks.Replay);
         }
         catch (Exception error)
         {

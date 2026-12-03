@@ -8,12 +8,13 @@ namespace ValeWardens.Region
     public sealed class RegionReplay
     {
         private const string Format = "Vale Wardens Region 1";
-        private const string CoachingFormat = "Vale Wardens Region 2";
+        private const string ArchivedFormat = "Vale Wardens Region 2";
+        private const string EmotionFormat = "Vale Wardens Region 3";
         public int Seed { get; }
         public IReadOnlyList<RegionOrder> Orders { get; }
-        public RegionCoaching Coaching { get; }
+        public RegionEmotion Emotion { get; }
 
-        public RegionReplay(int seed, IEnumerable<RegionOrder> orders, RegionCoaching coaching = null)
+        public RegionReplay(int seed, IEnumerable<RegionOrder> orders, RegionEmotion emotion = null)
         {
             Seed = seed;
             var ordered = new List<RegionOrder>(orders);
@@ -25,15 +26,14 @@ namespace ValeWardens.Region
                     throw new InvalidDataException("Orders must occupy distinct decision beats from 0 to 59.");
             }
             Orders = ordered.AsReadOnly();
-            Coaching = coaching;
+            Emotion = emotion;
         }
 
         public RegionVillage Play() => Play(RelationshipUse.Both);
 
         internal RegionVillage Play(RelationshipUse use, Action<RegionVillage> afterBeat = null)
         {
-            var world = new RegionVillage(Seed, null, use,
-                Coaching == null ? null : new GuardianPreference(Coaching.Mode, Coaching.Initial));
+            var world = new RegionVillage(Seed, null, use, Emotion?.Weights);
             int next = 0, nextFeedback = 0;
             while (!world.Complete)
             {
@@ -44,9 +44,9 @@ namespace ValeWardens.Region
                     next++;
                 }
                 world.Advance();
-                if (Coaching != null)
-                    while (nextFeedback < Coaching.Feedback.Count && Coaching.Feedback[nextFeedback].AfterBeat == world.Beat)
-                        world.ApplyEscortFeedback(Coaching.Feedback[nextFeedback++]);
+                if (Emotion != null)
+                    while (nextFeedback < Emotion.Feedback.Count && Emotion.Feedback[nextFeedback].AfterBeat == world.Beat)
+                        world.ApplyEmotionFeedback(Emotion.Feedback[nextFeedback++]);
                 afterBeat?.Invoke(world);
             }
             return world;
@@ -54,43 +54,47 @@ namespace ValeWardens.Region
 
         public void Write(TextWriter writer)
         {
-            writer.WriteLine(Coaching == null ? Format : CoachingFormat);
+            writer.WriteLine(Emotion == null ? Format : EmotionFormat);
             writer.WriteLine(Seed.ToString(CultureInfo.InvariantCulture));
-            if (Coaching != null)
+            if (Emotion != null)
             {
-                writer.WriteLine(FormattableString.Invariant($"{(int)Coaching.Mode} {Orders.Count} {Coaching.Feedback.Count}"));
-                writer.WriteLine(Coaching.Initial.ToString());
+                writer.WriteLine(FormattableString.Invariant($"{Orders.Count} {Emotion.Feedback.Count}"));
+                writer.WriteLine(EmotionWeights.Format);
+                writer.WriteLine(Emotion.Weights.ToString());
             }
             foreach (var order in Orders)
                 writer.WriteLine(FormattableString.Invariant($"{order.Beat} {(int)order.Kind} {order.Value}"));
-            if (Coaching != null)
-                foreach (var item in Coaching.Feedback)
-                    writer.WriteLine(FormattableString.Invariant(
-                        $"{item.AfterBeat} {item.DecisionBeat} {(int)item.Action} {(int)item.Verdict}"));
+            if (Emotion != null)
+                foreach (var item in Emotion.Feedback)
+                    writer.WriteLine(FormattableString.Invariant($"{item.AfterBeat} {item.SourceEvent} {(int)item.Appraisal}"));
         }
 
         public static RegionReplay Read(TextReader reader)
         {
             string format = reader.ReadLine();
-            if (format != Format && format != CoachingFormat) throw new InvalidDataException("Unsupported region replay.");
+            if (format == ArchivedFormat)
+                throw new InvalidDataException("Region V2 is an archival escort-action replay. Use its original runtime to inspect it.");
+            if (format != Format && format != EmotionFormat) throw new InvalidDataException("Unsupported region replay.");
             int seed = ReadInt(reader.ReadLine());
             var orders = new List<RegionOrder>();
-            if (format == CoachingFormat)
+            if (format == EmotionFormat)
             {
-                var header = Row(reader.ReadLine(), 3);
-                if (header[1] < 0 || header[1] > RegionVillage.Deadline ||
-                    header[2] < 0 || header[2] > GuardianPreference.FeedbackBudget)
-                    throw new InvalidDataException("Invalid coaching replay counts.");
-                var weights = PreferenceWeights.Parse(reader.ReadLine());
-                for (int i = 0; i < header[1]; i++) orders.Add(ReadOrder(reader.ReadLine()));
-                var feedback = new List<EscortFeedback>();
-                for (int i = 0; i < header[2]; i++)
+                var header = Row(reader.ReadLine(), 2);
+                if (header[0] < 0 || header[0] > RegionVillage.Deadline ||
+                    header[1] < 0 || header[1] > RegionEmotion.FeedbackBudget)
+                    throw new InvalidDataException("Invalid emotion replay counts.");
+                if (reader.ReadLine() != EmotionWeights.Format)
+                    throw new InvalidDataException("Unsupported guardian emotion model version in replay.");
+                var weights = EmotionWeights.Parse(reader.ReadLine());
+                for (int i = 0; i < header[0]; i++) orders.Add(ReadOrder(reader.ReadLine()));
+                var feedback = new List<EmotionFeedback>();
+                for (int i = 0; i < header[1]; i++)
                 {
-                    var fields = Row(reader.ReadLine(), 4);
-                    feedback.Add(new EscortFeedback(fields[0], fields[1], (EscortChoice)fields[2], (FeedbackVerdict)fields[3]));
+                    var fields = Row(reader.ReadLine(), 3);
+                    feedback.Add(new EmotionFeedback(fields[0], fields[1], (CareAppraisal)fields[2]));
                 }
-                if (reader.ReadLine() != null) throw new InvalidDataException("Unexpected coaching replay fields.");
-                return new RegionReplay(seed, orders, new RegionCoaching((PreferenceMode)header[0], weights, feedback));
+                if (reader.ReadLine() != null) throw new InvalidDataException("Unexpected emotion replay fields.");
+                return new RegionReplay(seed, orders, new RegionEmotion(weights, feedback));
             }
             string line;
             while ((line = reader.ReadLine()) != null)
