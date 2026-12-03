@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <NuGetAudit>false</NuGetAudit>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Assets/Scripts/VillageWorld.cs" Link="VillageWorld.cs" />
+    <Compile Include="../Assets/Scripts/VillageCheckpoint.cs" Link="VillageCheckpoint.cs" />
+    <Compile Include="../Assets/Scripts/VillageLayout.cs" Link="VillageLayout.cs" />
+    <Compile Include="../Assets/Scripts/RelationshipEvidence.cs" Link="RelationshipEvidence.cs" />
+    <Compile Include="../Assets/Scripts/Region/*.cs" />
+  </ItemGroup>
+</Project>
